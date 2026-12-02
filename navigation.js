@@ -28,8 +28,8 @@
       document.querySelectorAll(".modal-backdrop").forEach(x=>x.remove());
       window.__deleteConfirmCallback=null;
       if(r?.view!=="stock"&&typeof window.stockCloseScanner==="function")window.stockCloseScanner();
-      for(const id of ["home","client","equipment","diagnostic","stock"])
-        document.getElementById(id).classList.add("hidden");
+      for(const id of ["home","client","equipment","diagnostic","stock","statistics"])
+        document.getElementById(id)?.classList.add("hidden");
       const show=id=>document.getElementById(id).classList.remove("hidden");
 
       if(r && (r.view==="client"||r.view==="clientEdit")){
@@ -47,6 +47,9 @@
           show("equipment");
           renderEquipmentPage();
         }else{show("home");search();replaceRoute("home");}
+      }else if(r && r.view==="statistics" && document.getElementById("statistics") && typeof window.renderStatistics==="function"){
+        show("statistics");
+        window.renderStatistics();
       }else if(r && r.view==="stock"){
         show("stock");
         if(typeof window.stockOpenView==="function")window.stockOpenView();
@@ -82,19 +85,21 @@
     };
   }
   const leaveStock=()=>document.getElementById("stock")?.classList.add("hidden");
-  wrap("openStock",function(){pushRoute("stock");});
-  wrap("newClient",function(){leaveStock();});
+  const leaveStatistics=()=>document.getElementById("statistics")?.classList.add("hidden");
+  if(typeof window.openStatistics==="function")wrap("openStatistics",function(){pushRoute("statistics");});
+  wrap("openStock",function(){leaveStatistics();pushRoute("stock");});
+  wrap("newClient",function(){leaveStock();leaveStatistics();});
   wrap("openClient",function(id){
-    leaveStock();
+    leaveStock();leaveStatistics();
     if(clients.some(c=>c.id===id))pushRoute("client",id);
   });
   wrap("openEquipment",function(id){
-    leaveStock();
+    leaveStock();leaveStatistics();
     if(equipmentModels.some(m=>m.id===id))pushRoute("equipment",id);
   });
-  wrap("openDiagnosticHome",function(){leaveStock();pushRoute("diagnostic");});
+  wrap("openDiagnosticHome",function(){leaveStock();leaveStatistics();pushRoute("diagnostic");});
   wrap("openDiagnosticBrand",function(id){
-    leaveStock();
+    leaveStock();leaveStatistics();
     if(diagnosticBrands.some(d=>d.id===id))pushRoute("diagnosticBrand",id);
   });
   wrap("editClient",function(){if(current)pushRoute("clientEdit",current.id);});
@@ -113,7 +118,7 @@
   wrap("deleteDiagnosticBrand",null,function(){
     if(routeNow()?.view==="diagnosticBrand"&&!currentDiagnosticId)replaceRoute("diagnostic");
   });
-  wrap("goHome",null,function(){replaceRoute("home");});
+  wrap("goHome",function(){leaveStatistics();},function(){replaceRoute("home");});
 
   window.appGoBack=function(){
     if(restoring)return;
