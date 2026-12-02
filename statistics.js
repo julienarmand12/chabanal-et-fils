@@ -38,8 +38,25 @@ const kindLabel={entretien:"Entretien",depannage:"Dépannage",sav:"SAV",devis:"D
 const components=[["Vase d’expansion",/vase d.?expansion|vase expansion/],["Circulateur",/circulateur|pompe chauffage/],["Électrodes",/electrode/],["Carte électronique",/carte electronique|carte de regulation|carte mere|circuit imprime/],["Sonde",/\bsonde/],["Ventilateur",/ventilateur|extracteur/],["Vanne trois voies",/vanne (?:3|trois) voies|v3v/],["Échangeur",/echangeur/],["Disconnecteur",/disconnecteur/],["Soupape",/soupape/],["Gicleur",/gicleur/],["Brûleur",/bruleur/],["Pressostat",/pressostat/],["Compresseur",/compresseur/]];
 function build(data,filter={},today=todayParis()){
  const yearNow=Number(today.slice(0,4)),monthNow=Number(today.slice(5,7)),allClients=arr(data.clients).filter(c=>c.id&&!c.isNew);
- const city=c=>String(c.city||"").trim()||"Non renseigné";
- const clientList=allClients.filter(c=>(!filter.city||norm(city(c))===norm(filter.city))&&(!filter.contract||contractValue(c)===filter.contract));
+ // Regroupement statistique uniquement : mêmes clés pour le diagramme et le filtre.
+ // Pas de rapprochement approximatif entre communes de noms réellement différents.
+ const cityKey=value=>norm(value).replace(/œ/g,"oe").replace(/æ/g,"ae").replace(/[\s\u002d\u2010-\u2015\u2212\u0027\u2018\u2019\u02bc]+/g," ").trim();
+ const cleanCity=value=>String(value??"").trim().replace(/\s+/g," ").replace(/\s*[\u002d\u2010-\u2015\u2212]\s*/g,"-").replace(/[\u2018\u2019\u02bc]/g,"’");
+ const cityRawKey=c=>{const k=cityKey(c.city);return k&&k!=="non renseigne"?k:""};
+ const variants=new Map();
+ for(const c of allClients){
+  const k=cityRawKey(c);if(!k)continue;
+  const label=cleanCity(c.city);if(!variants.has(k))variants.set(k,new Map());
+  const v=variants.get(k);v.set(label,(v.get(label)||0)+1);
+ }
+ const prettyCity=value=>value.toLocaleLowerCase("fr").replace(/(^|[\s\-’'])(\p{L})/gu,(_,a,b)=>a+b.toLocaleUpperCase("fr")).replace(/([\s-])(De|Du|Des|La|Le|Les|Sur|Sous|En|Et|Lès)(?=[\s-]|$)/g,(_,a,b)=>a+b.toLocaleLowerCase("fr"));
+ const accentScore=x=>Array.from(x.normalize("NFD")).filter(ch=>/[\u0300-\u036f]/.test(ch)).length;
+ const labels=new Map([...variants].map(([key,v])=>{
+  const choices=[...v].sort((a,b)=>accentScore(b[0])-accentScore(a[0])||b[1]-a[1]||a[0].localeCompare(b[0],"fr"));
+  return [key,prettyCity(choices[0][0])];
+ }));
+ const city=c=>labels.get(cityRawKey(c))||"Non renseigné";
+ const clientList=allClients.filter(c=>(!filter.city||cityKey(city(c))===cityKey(filter.city))&&(!filter.contract||contractValue(c)===filter.contract));
  const ids=new Set(clientList.map(c=>String(c.id))), models=new Map(arr(data.models).map(m=>[String(m.id),m]));
  const allEvents=[], invalid=[];
  for(const c of clientList)for(const i of arr(c.interventions)){const d=dateOf(i);const rec={c,i,date:d,...classify(i)};if(!d||d>today)invalid.push(rec);else allEvents.push(rec)}
@@ -182,7 +199,7 @@ function renderTab(d){
  const p=pct(contract.length,d.clientList.length);
  return kpis([kpi("Clients sous contrat",contract.length,cRows(contract)),kpi("Régie",regie.length,cRows(regie)),kpi("Non visités depuis > 12 mois",inactive.length,cRows(inactive)),kpi("Régie · ≥ 2 visites sur 12 mois",opportunity.length,cRows(opportunity)),kpi("Ratio historique > 1,5",ratioHigh.length,cRows(ratioHigh.map(r=>r.c)))])+
  grid(panel("Part de clients sous contrat",'<div class="stats-ring" style="background:conic-gradient(#dcc292 '+(Number.isFinite(p)?p:0)+'%,#66859c 0)"><span>'+esc(fmt(p))+' %</span></div>'+bars("Statut",[{label:"Contrat",value:contract.length,items:cRows(contract)},{label:"Régie",value:regie.length,items:cRows(regie)}]),"Par défaut, tout client est sous contrat sauf si sa fiche indique Régie.") ,bars("Dernière intervention",buckets.map(([label,a])=>({label,value:a.length,items:cRows(a)}))))+
- groups("Répartition par commune",d.clientList,d.city,cRows,25)+bars("Ratio interventions / an · historique",ratioBuckets.map(([label,fn])=>{const a=d.ratios.filter(fn);return {label,value:a.length,items:cRows(a.map(r=>r.c))}}),"Durée première–dernière intervention arrondie à l’année supérieure, minimum un an, dates valides.")+
+ groups("Répartition par commune",d.clientList,d.city,cRows,d.cities.length,"Variantes de casse, accents, espaces et tirets regroupées. Noms réellement différents conservés.")+bars("Ratio interventions / an · historique",ratioBuckets.map(([label,fn])=>{const a=d.ratios.filter(fn);return {label,value:a.length,items:cRows(a.map(r=>r.c))}}),"Durée première–dernière intervention arrondie à l’année supérieure, minimum un an, dates valides.")+
  bars("Clients les plus visités · 12 mois",sorted(d.ratios,r=>r.recent).filter(r=>r.recent).slice(0,15).map(r=>({label:r.c.name,value:r.recent,items:cRows([r.c])})));
  }
  case "maintenance":return maintenance(d);
