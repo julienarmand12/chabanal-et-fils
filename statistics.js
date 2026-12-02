@@ -20,7 +20,7 @@ const sorted=(a,key)=>[...a].sort((a,b)=>key(b)-key(a));
 const tally=(list,fn)=>{const m=new Map();for(const x of list){let k=fn(x)||"Non renseigné";if(!m.has(k))m.set(k,[]);m.get(k).push(x)}return [...m].sort((a,b)=>b[1].length-a[1].length||String(a[0]).localeCompare(String(b[0]),"fr"))};
 function classify(i){
  const explicit=norm(i.nature||i.interventionType||"");
- if(["entretien","depannage","sav","devis","installation","autre"].includes(explicit))return {type:explicit,source:"Saisi"};
+ if(["entretien","depannage","sav","devis","installation","autre","mixte"].includes(explicit))return {type:explicit,source:"Saisi"};
  const t=norm(i.description);
  if(/\b(?:entretien|maintenance annuelle|ramonage)\b/.test(t)){
   if(/\b(?:panne|depannage|remplacement|reparation|fuite|defaut)\b/.test(t))return {type:"mixte",source:"Estimé"};
@@ -51,7 +51,7 @@ function build(data,filter={},today=todayParis()){
  const since=(n)=>{const d=new Date(today+"T00:00:00Z");const targetMonth=d.getUTCMonth()-n;const date=d.getUTCDate();d.setUTCDate(1);d.setUTCMonth(targetMonth);const end=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate();d.setUTCDate(Math.min(date,end));return d.toISOString().slice(0,10)};
  const recent=allEvents.filter(e=>e.date>=since(12));
  const ratios=clientList.map(c=>{const a=histories.get(c.id);if(!a.length)return {c,v:NaN,recent:0};const f=a[0].date,l=a.at(-1).date;let y=Number(l.slice(0,4))-Number(f.slice(0,4));if(l.slice(5)>f.slice(5))y++;return {c,v:a.length/Math.max(1,y),recent:a.filter(e=>e.date>=since(12)).length}});
- const returns=[];for(const c of clientList){const a=histories.get(c.id);for(let j=1;j<a.length;j++){const e=a[j];if(events.includes(e)&&diff(a[j-1].date,e.date)>0&&diff(a[j-1].date,e.date)<=30)returns.push(e)}}
+ const selectedEvents=new Set(events);const returns=[];for(const c of clientList){const a=histories.get(c.id);for(let j=1;j<a.length;j++){const e=a[j];if(selectedEvents.has(e)&&diff(a[j-1].date,e.date)>0&&diff(a[j-1].date,e.date)<=30)returns.push(e)}}
  const equipment=[],pacGroups=[],orphans=[];
  const assignment=obj(data.assignments),serials=obj(data.serials);
  for(const c of clientList){
@@ -77,12 +77,21 @@ function build(data,filter={},today=todayParis()){
  const noteDate=(n,k)=>day(n[k]);const durations=(k1,k2)=>notes.map(n=>diff(noteDate(n,k1),noteDate(n,k2))).filter(x=>Number.isFinite(x)&&x>=0);
  const mPlan=months.map((label,j)=>{const m=j+1,expected=clientList.filter(c=>Number(c.maintenanceMonth)===m),y=year==="all"?String(yearNow):year,completed=expected.filter(c=>histories.get(c.id).some(e=>e.date.startsWith(y+"-"+String(m).padStart(2,"0"))&&["entretien","mixte"].includes(e.type))),remaining=expected.filter(c=>!completed.includes(c));return {label,expected,completed,remaining}});
  const parts=components.map(([label,re])=>({label,list:events.filter(e=>re.test(norm(e.i.description)+" "+norm(e.i.component)))})).filter(x=>x.list.length).sort((a,b)=>b.list.length-a.list.length);
+ const dueForecast=[];
+ for(const c of clientList){
+  const m=Number(c.maintenanceMonth);if(!Number.isInteger(m)||m<1||m>12)continue;
+  let y=yearNow;let due=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10);
+  if(due<today){y++;due=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10)}
+  const ym=due.slice(0,7);
+  if(histories.get(c.id).some(e=>e.date.startsWith(ym)&&["entretien","mixte"].includes(e.type))){y++;due=new Date(Date.UTC(y,m,0)).toISOString().slice(0,10)}
+  dueForecast.push({c,due,days:diff(today,due)});
+ }
  const badDateClients=uniq(invalid.map(e=>e.c));
  const duplicateGroups=tally(clientList.filter(c=>norm(c.name)&&norm(c.address)),c=>norm(c.name)+"|"+norm(c.address)+"|"+norm(c.postal)).filter(x=>x[1].length>1);
  const currentYear=year==="all"?yearNow:Number(year);
  const periodEnd=currentYear===yearNow?today:currentYear<yearNow?`${currentYear}-12-31`:`${currentYear}-01-01`;
  const comparison=year==="all"?null:{current:yearEvents(currentYear).length,previous:yearEvents(currentYear-1).filter(e=>e.date.slice(5)<=periodEnd.slice(5)).length};
- return {today,yearNow,monthNow,year,allClients,clientList,allEvents,events,invalid,badDateClients,city,last,lastAge,recent,ratios,returns,equipment,boilers,boilerAges,validAge,pacGroups,orphans,withoutEquip,models:arr(data.models),stock,stockBrands,stockBrand,notes,status,durations,mPlan,parts,duplicateGroups,comparison,years:uniq(allEvents.map(e=>e.date.slice(0,4)).concat(String(yearNow))).sort().reverse(),cities:uniq(allClients.map(city)).sort((a,b)=>a.localeCompare(b,"fr")),diagnostics:arr(data.diagnostics)};
+ return {today,yearNow,monthNow,year,allClients,clientList,allEvents,events,invalid,badDateClients,city,last,lastAge,recent,ratios,returns,equipment,boilers,boilerAges,validAge,pacGroups,orphans,withoutEquip,models:arr(data.models),stock,stockBrands,stockBrand,notes,status,durations,mPlan,parts,dueForecast,duplicateGroups,comparison,years:uniq(allEvents.map(e=>e.date.slice(0,4)).concat(String(yearNow))).sort().reverse(),cities:uniq(allClients.map(city)).sort((a,b)=>a.localeCompare(b,"fr")),diagnostics:arr(data.diagnostics)};
 }
 if(!doc)return {build,classify,dateOf};
 const read=k=>{try{return JSON.parse(localStorage.getItem(k)||"{}")}catch{return {}}};
@@ -95,7 +104,7 @@ function init(){
  if(doc.getElementById("statistics"))return;
  const home=doc.querySelector("#home .home-actions"),main=doc.querySelector("main");if(!home||!main)return;
  const b=doc.createElement("button");b.type="button";b.className="card click home-tile";b.id="statisticsTile";b.innerHTML=icon+'<div><div class="home-label">Statistiques</div><div class="muted home-tile-sub">Analyse de l’activité</div></div>';b.addEventListener("click",()=>root.openStatistics());home.appendChild(b);
- const sec=doc.createElement("section");sec.id="statistics";sec.className="hidden";sec.innerHTML='<div class="stats-head"><button type="button" class="secondary" data-stats-back>← Retour</button><button type="button" class="secondary" data-stats-refresh>Actualiser</button><button type="button" class="secondary" data-stats-export>CSV</button></div><div id="statisticsContent"></div>';main.appendChild(sec);
+ const sec=doc.createElement("section");sec.id="statistics";sec.className="hidden";sec.innerHTML='<div class="stats-head"><button type="button" class="secondary" data-stats-back>← Retour</button><button type="button" class="secondary" data-stats-refresh>Actualiser</button><button type="button" class="secondary" data-stats-export>CSV</button><button type="button" class="secondary" data-stats-print>Imprimer / PDF</button></div><div id="statisticsContent"></div>';main.appendChild(sec);
  sec.addEventListener("click",onClick);sec.addEventListener("change",onChange);sec.addEventListener("input",e=>{if(e.target.id==="statsDetailSearch"){state.detailQuery=e.target.value;renderDetailList()}});
  const css=doc.createElement("style");css.textContent=`
 #statisticsTile{font:inherit;text-align:left;width:100%;color:#f5f2ec}#statisticsTile .home-icon{color:#dcc292}
@@ -124,7 +133,7 @@ function init(){
 }
 function register(title,items){const rows=arr(items);drill.push({title,items:rows});return drill.length-1}
 const cRows=a=>a.map(c=>({id:c.id,label:c.name||"Sans nom",sub:c.city||""}));
-const eRows=a=>a.map(e=>({id:e.c.id,label:e.c.name||"Sans nom",sub:e.date+" · "+kindLabel[e.type]+" · "+String(e.i.description||"").slice(0,180)}));
+const eRows=a=>a.map(e=>({id:e.c.id,label:e.c.name||"Sans nom",sub:e.date+" · "+kindLabel[e.type]+" ("+e.source+") · "+String(e.i.description||"").slice(0,180)}));
 const eqRows=a=>a.map(e=>({id:e.c.id,label:[e.m.brand,e.m.model].filter(Boolean).join(" ")||"Modèle",sub:(e.c.name||"")+" · "+(e.year||"Année inconnue")+(e.role?" · "+e.role:"")}));
 const noteRows=(d,a)=>a.map(n=>({id:n.clientId,label:n.clientName||"Client",sub:d.status(n)+" · "+String(n.description||"").slice(0,180)+" · "+(day(n.createdAt)||"Date inconnue")}));
 const stockRows=(d,a)=>a.map(x=>({label:x.reference||"Référence",sub:d.stockBrand(x)+" · "+(x.designation||"")+" · Qté "+(Number(x.quantity)||0)}));
@@ -145,14 +154,14 @@ function monthly(d){
 function maintenance(d){
  const y=d.year==="all"?d.yearNow:Number(d.year),now=d.monthNow;
  const overdue=d.mPlan.filter((_,i)=>y<d.yearNow||y===d.yearNow&&i+1<now).flatMap(x=>x.remaining);
- const current=d.mPlan[now-1],projected=d.mPlan.filter((_,i)=>i>=now-1&&i<now+2).flatMap(x=>x.expected);
+ const current=d.mPlan[now-1];
  const target=y===d.yearNow?current:d.mPlan.reduce((a,b)=>a.expected.length>b.expected.length?a:b);
  const planned=target.remaining.length,cap=state.days*state.capacity;
  return kpis([kpi("Clients avec mois renseigné",fmt(sum(d.mPlan.map(m=>m.expected.length))),cRows(d.clientList.filter(c=>Number(c.maintenanceMonth)>=1&&Number(c.maintenanceMonth)<=12))),kpi("Entretiens repérés",fmt(sum(d.mPlan.map(m=>m.completed.length))),cRows(d.mPlan.flatMap(m=>m.completed))),kpi("Mois écoulés sans entretien repéré",fmt(overdue.length),cRows(overdue)),kpi("Mois sans renseignement",fmt(d.clientList.filter(c=>!Number(c.maintenanceMonth)).length),cRows(d.clientList.filter(c=>!Number(c.maintenanceMonth))))])+notice("Le mois renseigné représente une échéance habituelle, pas un rendez-vous. Un entretien est repéré par sa description, durant le mois prévu. Les retards sont des alertes à vérifier.")+
  bars("Charge annuelle · clients prévus",d.mPlan.map(m=>({label:m.label,value:m.expected.length,display:m.completed.length+" / "+m.expected.length,items:cRows(m.expected)})),"Réalisés repérés / attendus. Cliquer pour ouvrir les fiches.")+
  bars("Reste à vérifier par mois",d.mPlan.map(m=>({label:m.label,value:m.remaining.length,items:cRows(m.remaining)})))+
  panel("Simulateur · "+target.label,'<div class="stats-config"><label>Jours disponibles<input type="number" min="1" max="31" data-config="days" value="'+state.days+'"></label><label>Entretiens / jour<input type="number" min="1" max="20" data-config="capacity" value="'+state.capacity+'"></label></div>'+kpis([kpi("Reste à traiter (estimé)",planned,cRows(target.remaining)),kpi("Capacité mensuelle",cap),kpi("Charge",fmt(pct(planned,cap))+" %"),kpi("Marge disponible",cap-planned)]),"Capacité saisie manuellement, indépendante du compteur privé d’heures.")+
- (y===d.yearNow?kpis([kpi("Mois courant + 2 mois suivants (jusqu’en déc.)",projected.length,cRows(projected))]):"");
+ (y===d.yearNow?panel("Prévision à 30, 60 et 90 jours",kpis([30,60,90].map(days=>{const a=d.dueForecast.filter(x=>x.days<=days);return kpi("Sous "+days+" jours",a.length,a.map(x=>({id:x.c.id,label:x.c.name||"Client",sub:"Échéance estimée : "+x.due})))})),"Échéance estimée au dernier jour du mois renseigné ; les entretiens déjà repérés ce mois sont exclus. Projection glissante, même après décembre."):"");
 }
 function renderTab(d){
  const ratioHigh=d.ratios.filter(r=>r.v>1.5),regie=d.clientList.filter(c=>c.contractType==="regit"),contract=d.clientList.filter(c=>c.contractType==="contrat"),unknown=d.clientList.filter(c=>!["regit","contrat"].includes(c.contractType));
@@ -185,10 +194,15 @@ function renderTab(d){
  groups("Modèles les plus attribués",d.equipment,e=>[e.m.brand,e.m.model].filter(Boolean).join(" "),eqRows,20)+groups("Installations PAC · configuration",d.pacGroups,x=>({mono:"Mono",bi:"Bi",tri:"Tri",quadri:"Quadri"}[x.g.split]||"Non renseigné"),a=>cRows(a.map(x=>x.c)))+notice("Les unités intérieures et extérieures PAC sont comptées séparément. Les anciennes attributions simples ne prouvent pas le nombre d’installations.");
  }
  case "reliability":{
- const possible=d.events.filter(e=>["depannage","sav","mixte"].includes(e.type)),classified=d.events.filter(e=>e.type!=="inconnu");
+ const possible=d.events.filter(e=>["depannage","sav","mixte"].includes(e.type)),classified=d.events.filter(e=>e.type!=="inconnu"),structured=d.events.filter(e=>e.source==="Saisi"),attributed=possible.filter(e=>e.i.equipmentModelId&&String(e.i.equipmentModel||"").trim()),codes=possible.filter(e=>String(e.i.faultCode||"").trim()),explicitParts=possible.filter(e=>String(e.i.component||"").trim()),outcomes=d.events.filter(e=>String(e.i.outcome||"").trim());
  return kpis([kpi("Dépannages / SAV / mixtes repérés",possible.length,eRows(possible)),kpi("Retours sous 30 jours",d.returns.length,eRows(d.returns)),kpi("Interventions classées",fmt(pct(classified.length,d.events.length))+" %",eRows(classified)),kpi("Non classées",d.events.length-classified.length,eRows(d.events.filter(e=>e.type==="inconnu")))])+
  bars("Composants mentionnés",d.parts.map(x=>({label:x.label,value:x.list.length,items:eRows(x.list)})),"Une intervention peut citer plusieurs composants. Mention ≠ panne ou remplacement confirmé.")+
- groups("Natures repérées",d.events,e=>kindLabel[e.type],eRows)+groups("Clients concernés par retours rapprochés",d.returns,e=>e.c.name||"Sans nom",eRows,20)+notice("Les anciens comptes rendus ne relient pas chaque intervention à un appareil précis. Aucun taux de panne par marque ou modèle n’est calculé tant que cette attribution n’est pas fiable.")+
+ groups("Natures repérées",d.events,e=>kindLabel[e.type],eRows)+groups("Clients concernés par retours rapprochés",d.returns,e=>e.c.name||"Sans nom",eRows,20)+
+ kpis([kpi("Nature saisie explicitement",structured.length,eRows(structured)),kpi("Dépannages avec modèle attribué",attributed.length,eRows(attributed)),kpi("Codes défauts saisis",codes.length,eRows(codes))])+
+ grid(groups("Dépannages attribués · marques",attributed,e=>e.i.equipmentBrand||"Non renseigné",eRows,20),groups("Dépannages attribués · modèles",attributed,e=>[e.i.equipmentBrand,e.i.equipmentModel].filter(Boolean).join(" "),eRows,20))+
+ grid(groups("Composants renseignés",explicitParts,e=>e.i.component,eRows,20),groups("Codes défauts saisis",codes,e=>String(e.i.faultCode).toUpperCase().trim(),eRows,20))+
+ groups("Résultats explicitement saisis",outcomes,e=>({resolved:"Terminée / résolue",return:"Retour nécessaire",waiting_part:"En attente de pièce"}[e.i.outcome]||"Autre"),eRows)+
+ notice("Les classements par marque/modèle utilisent uniquement les dépannages reliés explicitement à un modèle au moment de la saisie. Aucun taux de panne pour 100 appareils n’est présenté sans historique fiable du parc exposé.")+
  panel("Base documentaire · global",kpis([kpi("Marques diagnostic",d.diagnostics.length),kpi("Codes défauts documentés",sum(d.diagnostics.map(x=>arr(x.codes).length))) ]),"Codes du catalogue, pas fréquence des pannes réelles.");
  }
  case "stock":{
@@ -234,6 +248,7 @@ function onClick(e){
  if(b.hasAttribute("data-stats-back")){root.appGoBack();return}
  if(b.hasAttribute("data-stats-refresh")){state.detail=null;render();return}
  if(b.hasAttribute("data-stats-export")){download();return}
+ if(b.hasAttribute("data-stats-print")){root.print();return}
  if(b.dataset.tab){state.tab=b.dataset.tab;state.detail=null;render();return}
  if(b.dataset.drill!==undefined){state.detail=drill[Number(b.dataset.drill)]||null;state.detailQuery="";render();return}
  if(b.hasAttribute("data-detail-close")){state.detail=null;state.detailQuery="";render();return}
