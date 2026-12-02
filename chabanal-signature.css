@@ -30,12 +30,22 @@ header{
 .muted{color:#a9bac9!important}
 .stat,.section-title{color:#f5f2ec}
 .accent,.contact-link{color:#dcc292!important}
+/* Actions Signature : champagne en accent, sans aplat doré dominant. */
 .primary,button.primary{
- background:linear-gradient(130deg,#dcc292,#cbb17f)!important;color:#101f2d!important;
- border:1px solid #ead4a9!important;box-shadow:0 4px 12px rgba(0,0,0,.17)!important;
- font-weight:750;
+ background:#1b3040!important;color:#e1cfad!important;
+ border:1px solid #74664e!important;box-shadow:0 2px 6px rgba(0,0,0,.13)!important;
+ font-weight:650;
 }
-.primary:hover{filter:brightness(1.055)}
+.primary:hover{background:#263e50!important;border-color:#a48d65!important;filter:none}
+.primary:active{background:#152a3a!important}
+.primary:disabled{opacity:.55;cursor:not-allowed}
+/* Conserver un niveau de contraste supérieur pour la connexion et les validations. */
+button.primary.auth-btn,button.primary[data-intervention-action="save"],.form-actions button.primary{
+ background:#30404a!important;color:#f0dfbd!important;border-color:#9c8866!important;
+}
+button.primary.auth-btn:hover,button.primary[data-intervention-action="save"]:hover,.form-actions button.primary:hover{
+ background:#3a4b55!important;
+}
 .secondary,button.secondary{
  background:#1b3449!important;color:#f5f2ec!important;border:1px solid #43566a!important;
 }
