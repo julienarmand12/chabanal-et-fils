@@ -246,6 +246,35 @@ window.startInterventionWizard=function(client,onSave){
   const close=()=>overlay.remove();
   const normalDate=d=>{const [y,m,day]=d.split("-");return day+"/"+m+"/"+y;};
   const t=new Date();const defaultDate=[t.getFullYear(),String(t.getMonth()+1).padStart(2,"0"),String(t.getDate()).padStart(2,"0")].join("-");
+  // Informations facultatives pour les statistiques, conservées avec le compte rendu.
+  // Une attribution précise n'est proposée que si elle existe sur la fiche du client.
+  function statisticsEquipmentOptions(){
+    const choices=[];
+    try{
+      const models=typeof equipmentModels!=="undefined"&&Array.isArray(equipmentModels)?equipmentModels:[];
+      const byId=new Map(models.map(m=>[String(m.id),m]));
+      const bag=typeof equipmentSerialNumbers!=="undefined"?equipmentSerialNumbers[client.id]||{}:{};
+      const groups=new Map();
+      for(const g of Array.isArray(bag.__pac_installations_v1)?bag.__pac_installations_v1:[])if(g?.id)groups.set(g.id,g);
+      for(const [k,g] of Object.entries(bag))if(k.startsWith("__pac_installation_v1__")&&g?.id)groups.set(g.id,g);
+      const grouped=new Set();
+      const modelChoice=(m,extra={},suffix="")=>{
+        if(!m)return;
+        const label=[m.brand,m.model].filter(Boolean).join(" ")||"Modèle sans nom";
+        choices.push({label:label+suffix,meta:{equipmentModelId:String(m.id),equipmentType:String(m.type||""),equipmentBrand:String(m.brand||""),equipmentModel:String(m.model||""),...extra}});
+      };
+      for(const [gid,g] of groups){
+        const m=byId.get(String(g.outdoor?.modelId));
+        choices.push({label:"Installation PAC · "+([m?.brand,m?.model].filter(Boolean).join(" ")||"Multisplit"),meta:{equipmentInstallationId:gid,equipmentType:"pac_air_air"}});
+        if(g.outdoor?.modelId){grouped.add(String(g.outdoor.modelId));modelChoice(m,{equipmentInstallationId:gid,equipmentUnitRole:"outdoor"}," · groupe extérieur")}
+        for(const [j,u] of (Array.isArray(g.indoors)?g.indoors:[]).entries())if(u?.modelId){grouped.add(String(u.modelId));modelChoice(byId.get(String(u.modelId)),{equipmentInstallationId:gid,equipmentUnitRole:"indoor",equipmentUnitIndex:j}," · unité intérieure "+(j+1))}
+      }
+      const ids=typeof equipmentAssignments!=="undefined"&&Array.isArray(equipmentAssignments[client.id])?equipmentAssignments[client.id]:[];
+      for(const id of new Set(ids.map(String)))if(!grouped.has(id))modelChoice(byId.get(id));
+    }catch(error){console.warn("Options statistiques",error)}
+    choices.push({label:"Chaudière (sans modèle précisé)",meta:{equipmentType:"chaudiere"}},{label:"PAC air/air (sans modèle précisé)",meta:{equipmentType:"pac_air_air"}},{label:"Adoucisseur (sans modèle précisé)",meta:{equipmentType:"adoucisseur"}},{label:"Autre équipement",meta:{equipmentType:"autre"}});
+    return choices;
+  }
   function draw(){
     if(step==="date"){
       stage.innerHTML='<p class="muted">1. Date de l’intervention</p>'+
@@ -284,17 +313,38 @@ window.startInterventionWizard=function(client,onSave){
     }else if(step==="intervention"){
       // Le texte validé pour les pièces sert de saisie initiale de l'intervention.
       const prefill=orderId?(orderDescription||getAll()[orderId]?.description||""):"";
+      const statsChoices=statisticsEquipmentOptions();
+      const option=(value,label)=>'<option value="'+safe(value)+'">'+safe(label)+'</option>';
+      const options=(pairs)=>option("","Non renseigné")+pairs.map(([v,l])=>option(v,l)).join("");
+      const statsFields='<details style="margin:10px 0;padding:10px"><summary style="cursor:pointer;color:#dcc292">Informations statistiques (facultatif)</summary>'+
+        '<label for="wizardStatsNature">Nature de l’intervention</label><select id="wizardStatsNature">'+options([["entretien","Entretien"],["depannage","Dépannage"],["sav","SAV"],["mixte","Entretien + dépannage"],["devis","Devis"],["installation","Installation"],["autre","Autre"]])+'</select>'+
+        '<label for="wizardStatsEquipment">Équipement concerné</label><select id="wizardStatsEquipment">'+option("","Non renseigné")+statsChoices.map((x,j)=>option(String(j),x.label)).join("")+'</select>'+
+        '<div id="wizardStatsTechnical" hidden><label for="wizardStatsComponent">Composant concerné</label><input id="wizardStatsComponent" maxlength="100" placeholder="Ex. circulateur, vase d’expansion" list="wizardStatsParts"><datalist id="wizardStatsParts">'+["Vase d’expansion","Circulateur","Électrodes","Carte électronique","Sonde","Ventilateur","Vanne trois voies","Échangeur","Disconnecteur","Soupape","Gicleur","Brûleur","Pressostat","Compresseur"].map(x=>option(x,x)).join("")+'</datalist>'+
+        '<label for="wizardStatsCode">Code défaut</label><input id="wizardStatsCode" maxlength="30" placeholder="Ex. F28"></div>'+
+        '<label for="wizardStatsOutcome">Résultat</label><select id="wizardStatsOutcome">'+options([["resolved","Terminée / résolue"],["return","Retour nécessaire"],["waiting_part","En attente de pièce"]])+'</select></details>';
       stage.innerHTML='<p class="muted">'+(wantOrder?"4.":"3.")+' Description de l’intervention</p>'+
         (orderId?'<p class="piece-saved-note">✓ Commande enregistrée dans les notifications.</p>':"")+
         '<label for="wizardInterventionDescription">Description de l’intervention</label>'+
         '<textarea id="wizardInterventionDescription" rows="5" placeholder="Décrire l’intervention réalisée">'+safe(prefill)+'</textarea>'+
+        statsFields+
         '<div class="form-actions"><button type="button" class="primary" id="wizardSaveIntervention">💾 Enregistrer l’intervention</button>'+
         (!orderId?'<button type="button" class="secondary" id="wizardInterventionBack">← Retour</button>':"")+'</div>';
       // Le texte de commande validé est recopié dans la description, éditable par le technicien.
       if(orderId)stage.querySelector("#wizardInterventionDescription").value=prefill;
+      const statsNature=stage.querySelector("#wizardStatsNature"),statsTechnical=stage.querySelector("#wizardStatsTechnical");
+      statsNature.onchange=()=>{statsTechnical.hidden=!["depannage","sav","mixte"].includes(statsNature.value)};
       stage.querySelector("#wizardSaveIntervention").onclick=()=>{
         const description=stage.querySelector("#wizardInterventionDescription").value;
-        const success=onSave({date:normalDate(iso),iso,description});
+        const entry={date:normalDate(iso),iso,description};
+        const nature=statsNature.value,equipment=stage.querySelector("#wizardStatsEquipment").value,outcome=stage.querySelector("#wizardStatsOutcome").value;
+        if(nature)entry.nature=nature;
+        if(equipment!==""&&statsChoices[Number(equipment)])Object.assign(entry,statsChoices[Number(equipment)].meta);
+        if(outcome)entry.outcome=outcome;
+        if(!statsTechnical.hidden){
+          const component=stage.querySelector("#wizardStatsComponent").value.trim(),faultCode=stage.querySelector("#wizardStatsCode").value.trim();
+          if(component)entry.component=component;if(faultCode)entry.faultCode=faultCode;
+        }
+        const success=onSave(entry);
         if(success!==false)close();
       };
       const back=stage.querySelector("#wizardInterventionBack");
