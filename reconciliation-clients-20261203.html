@@ -1,0 +1,100 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Réconciliation clients — Chabanal</title><style>body{font:16px system-ui;background:#081d32;color:#edf4ff;max-width:740px;margin:auto;padding:18px}section{background:#102b46;padding:14px;border-radius:12px;margin:12px 0}button{background:#176ebd;color:white;border:0;border-radius:8px;padding:13px;margin:6px 0;font:inherit;font-weight:bold}button:disabled{opacity:.45}pre{background:#07192b;padding:14px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}label{display:block;margin:10px 0}a{color:#a7d7ff}</style><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script></head><body><h1>Réconciliation sécurisée — 3 décembre</h1><p>Téléphone 1 uniquement. Fermez complètement les deux applications et leurs autres onglets avant de commencer. Aucun changement tant que vous n'avez pas confirmé la réparation.</p><section><h2>1. Simuler</h2><button id="verify">Vérifier et simuler</button></section><section><h2>2. Sauvegarder</h2><button id="backup" disabled>Télécharger la sauvegarde locale et cloud</button><p>Le fichier contient des données clients privées. Ne le transmettez pas.</p><label><input id="ack" type="checkbox" disabled> J'ai vérifié que la sauvegarde est téléchargée et conservée.</label></section><section><h2>3. Appliquer les choix validés</h2><p>Conserve Cavro et Mottet du cloud, utilise les historiques locaux de Coutarel et Le mer (remplace les versions cloud de ces deux historiques), et préserve toutes les autres fiches ainsi que les suppressions.</p><button id="apply" disabled>Réparer et vérifier</button></section><pre id="out">En attente.</pre><button id="copy">Copier le résultat</button><p id="status"></p><script>
+'use strict';
+const C='metier_clients_v1_2_corrigee',D='metier_clients_deleted_v1',Q='chabanal_v2_sync_queue',M='chabanal_v2_cloud_meta',F='chabanal_v2_clients_verified_baseline_sha256',K='chabanal_v2_cloud_config';
+const CA='client_Cavro_33c62de8',CO='client_Coutarel_30a1e9c6',LE='client_Le_mer_0c9cd95a',MO='client_1796296795213';
+const $=id=>document.getElementById(id),raw=k=>localStorage.getItem(k),parse=s=>JSON.parse(s||'null'),assert=(x,m)=>{if(!x)throw Error(m)};
+const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+const sig=x=>JSON.stringify(stable(x)),eq=(a,b)=>sig(a)===sig(b),own=(x,k)=>Object.prototype.hasOwnProperty.call(x,k);
+const fields=(a,b)=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>own(a,k)!==own(b,k)||!eq(a[k],b[k])).sort();
+const bag=xs=>xs.map(sig).sort(),count=xs=>xs.reduce((n,x)=>n+(Array.isArray(x.interventions)?x.interventions.length:0),0);
+const active=(xs,ds)=>{const gone=new Set(ds.map(x=>String(typeof x==='object'?x?.id:x)));return xs.filter(x=>!gone.has(String(x?.id)))};
+function index(xs){const m=new Map();for(const x of xs){assert(x?.id!=null,'Fiche sans ID');const id=String(x.id);assert(!m.has(id),'Doublon actif');m.set(id,x)}return m}
+function plan(local,cloud,dl,dr){
+ assert([local,cloud,dl,dr].every(Array.isArray),'Format des données inattendu');
+ assert(eq(bag(dl),bag(dr)),'Marqueurs de suppression différents');
+ const l=active(local,dl),r=active(cloud,dr),a=index(l),b=index(r);
+ assert(local.length===l.length,'Fiches masquées présentes en local : nouveau diagnostic requis');
+ assert(l.length===748&&r.length===749&&count(l)===3808&&count(r)===3812,'Compteurs différents du rapport validé');
+ assert([...a.keys()].every(id=>b.has(id)),'Fiche uniquement locale inattendue');
+ assert(eq([...b.keys()].filter(id=>!a.has(id)),[MO]),'Fiche uniquement cloud différente de Mottet');
+ assert(Array.isArray(b.get(MO).interventions)&&b.get(MO).interventions.length===4,'Historique Mottet inattendu');
+ assert(eq([...a.keys()].filter(id=>!eq(a.get(id),b.get(id))).sort(),[CA,CO,LE].sort()),'Les fiches différentes ne sont plus les trois attendues');
+ assert(eq(fields(a.get(CA),b.get(CA)),['addressComplement','city','contractType','isNew']),'Champs Cavro différents de ceux validés');
+ for(const id of [CO,LE]){
+ assert(eq(fields(a.get(id),b.get(id)),['interventions']),'Autre champ différent pour '+id);
+ assert(Array.isArray(a.get(id).interventions)&&Array.isArray(b.get(id).interventions),'Historique invalide');
+ }
+ const merged=cloud.map(x=>[CO,LE].includes(String(x.id))?{...x,interventions:a.get(String(x.id)).interventions}:x);
+ const result=active(merged,dr);
+ const hidden=xs=>{const gone=new Set(dr.map(x=>String(typeof x==='object'?x?.id:x)));return xs.filter(x=>gone.has(String(x?.id)))};
+ assert(eq(bag(hidden(merged)),bag(hidden(cloud))),'Fiches masquées modifiées');
+ assert(eq(merged.filter(x=>![CO,LE].includes(String(x.id))),cloud.filter(x=>![CO,LE].includes(String(x.id)))),'Autre fiche cloud modifiée');
+ assert(result.length===749&&count(result)===3812,'Compteurs de fusion inattendus');
+ index(result);
+ return {merged,result,summary:[CO,LE].map(id=>({id,local:a.get(id).interventions.length,cloud:b.get(id).interventions.length}))};
+}
+const keys=[C,D,Q,M,F];let prepared=null,downloaded=false,busy=false;
+const snap=()=>Object.fromEntries(keys.map(k=>[k,raw(k)]));
+const unchanged=s=>keys.every(k=>raw(k)===s[k]);
+const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),v=>v.toString(16).padStart(2,'0')).join('');
+function controls(){$('verify').disabled=busy;$('backup').disabled=busy||!prepared;$('ack').disabled=busy||!downloaded;$('apply').disabled=busy||!prepared||!downloaded||!$('ack').checked}
+function out(t){$('out').textContent=t}
+async function cloud(sb){
+ const [a,b]=await Promise.all([sb.from('app_sync_state').select('value_json,version').eq('key_name',C).single(),sb.from('app_sync_state').select('value_json,version').eq('key_name',D).single()]);
+ assert(!a.error&&!b.error&&a.data&&b.data,'Lecture cloud impossible');
+ return {clients:a.data.value_json,version:Number(a.data.version),deleted:b.data.value_json,deletedVersion:Number(b.data.version)};
+}
+async function inspect(){
+ const s=snap(),l=parse(s[C]),d=parse(s[D]),q=parse(s[Q]),m=parse(s[M]),cfg=parse(raw(K));
+ assert(m&&Number(m[C])===619,'Version locale différente de 619');
+ assert(q&&Object.keys(q).length===1&&q[C]?.reason==='automatic-write'&&q[C]?.queuedAt==='2026-12-03T16:16:24.464Z'&&!q[C].patch,'File d’attente différente du rapport');
+ assert(cfg?.url==='https://kqdsrezgwlkiezxyqkiv.supabase.co'&&cfg?.key&&window.supabase,'Configuration production inattendue');
+ const sb=window.supabase.createClient(cfg.url,cfg.key,{auth:{persistSession:true,autoRefreshToken:false,detectSessionInUrl:false,storage:localStorage}});
+ const auth=await sb.auth.getUser();assert(!auth.error&&auth.data?.user,'Session Supabase absente ou invalide');
+ const r=await cloud(sb);assert(r.version===625,'Version cloud différente de 625');
+ const p=plan(l,r.clients,d,r.deleted);assert(unchanged(s),'Stockage local modifié pendant le contrôle');
+ const text=JSON.stringify(p.result),fp=await hash(text);assert(unchanged(s),'Stockage local modifié pendant le calcul');
+ return {s,r,p,sb,user:auth.data.user.id,text,fp};
+}
+$('verify').onclick=async()=>{prepared=null;downloaded=false;$('ack').checked=false;busy=true;controls();out('Vérification en cours…');try{
+ prepared=await inspect();const v=prepared;
+ out(['SIMULATION VALIDÉE — aucune écriture','Local 619 / cloud 625','Cavro : quatre champs cloud, historique intact','Mottet : récupération des quatre interventions','Coutarel : historique local ('+v.p.summary[0].local+' interventions, cloud '+v.p.summary[0].cloud+')','Le mer : historique local ('+v.p.summary[1].local+' interventions, cloud '+v.p.summary[1].cloud+')','Fiches masquées cloud : '+(v.r.clients.length-v.p.result.length)+' conservées intégralement','Résultat prévu : 749 clients / 3812 interventions','Version prévue : 626','Téléchargez et vérifiez la sauvegarde avant de confirmer.'].join('\n'));
+ }catch(e){out('ARRÊT SANS ÉCRITURE : '+e.message)}finally{busy=false;controls()}};
+$('backup').onclick=()=>{if(!prepared||busy)return;try{
+ const v=prepared,pack={createdAt:new Date().toISOString(),label:'Chabanal avant réconciliation du 03/12/2026',local:v.s,cloud:v.r,plannedCloud:v.p.merged};
+ const u=URL.createObjectURL(new Blob([JSON.stringify(pack)],{type:'application/json'})),a=document.createElement('a');a.href=u;a.download='chabanal-sauvegarde-reconciliation-20261203.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000);downloaded=true;controls();$('status').textContent='Vérifiez la présence du fichier dans les téléchargements. Conservez-le en privé.';
+ }catch(e){$('status').textContent='Sauvegarde impossible : '+e.message}};
+$('ack').onchange=controls;
+$('apply').onclick=async()=>{if(!prepared||!downloaded||!$('ack').checked||busy)return;if(!confirm('Confirmer les choix validés : Cavro cloud, Coutarel et Le mer historiques locaux, Mottet cloud ?'))return;
+ busy=true;controls();let phase='aucune écriture cloud demandée';try{
+ const v=prepared;assert(unchanged(v.s),'Stockage local changé depuis la sauvegarde');
+ const fresh=await cloud(v.sb);assert(eq(fresh,v.r),'Cloud changé depuis la sauvegarde');
+ const again=plan(parse(v.s[C]),fresh.clients,parse(v.s[D]),fresh.deleted);assert(eq(again.merged,v.p.merged),'Plan changé');
+ assert(unchanged(v.s),'Stockage local changé avant écriture');
+ const next=626,reason='reconciliation-clients-20261203';
+ // Vérifier la capacité du stockage local sans supprimer ni remplacer de données.
+ if(navigator.storage?.estimate){try{const est=await navigator.storage.estimate();$('status').textContent='Contrôle de stockage effectué ; le quota localStorage propre au navigateur reste distinct.'}catch(_){}}
+ assert(unchanged(v.s),'Stockage local changé avant envoi');
+ phase='écriture cloud demandée, résultat à vérifier';
+ const upd=await v.sb.from('app_sync_state').update({value_json:v.p.merged,version:next,updated_at:new Date().toISOString(),updated_by:v.user,change_reason:reason}).eq('key_name',C).eq('version',625).select('version');
+ assert(!upd.error&&upd.data?.length===1&&Number(upd.data[0].version)===next,'Écriture cloud non confirmée');
+ phase='cloud écrit, contrôle final en cours';
+ const check=await cloud(v.sb);
+ assert(check.version===next&&eq(check.clients,v.p.merged)&&check.deletedVersion===fresh.deletedVersion&&eq(check.deleted,fresh.deleted),'État cloud inattendu après écriture');
+ phase='cloud 626 confirmé ; téléphone à finaliser';
+ assert(unchanged(v.s),'Stockage local modifié après écriture cloud : file non retirée');
+ const meta={...parse(v.s[M]),[C]:next},q={...parse(v.s[Q])};delete q[C];
+ const writes=[[C,v.text],[M,JSON.stringify(meta)],[F,JSON.stringify({version:next,sha256:v.fp})],[Q,JSON.stringify(q)]],done=[];
+ try{for(const [k,val] of writes){localStorage.setItem(k,val);done.push(k);assert(raw(k)===val,'Vérification locale échouée pour '+k)}}
+ catch(e){const failures=[];for(const k of done.reverse())try{if(v.s[k]===null)localStorage.removeItem(k);else localStorage.setItem(k,v.s[k])}catch(_){failures.push(k)}
+ throw Error('Écriture locale interrompue : '+e.message+(failures.length?' ; restauration incomplète':' ; anciennes valeurs restaurées'))}
+ assert(raw(C)===v.text&&Number(parse(raw(M))[C])===next&&!parse(raw(Q))[C]&&parse(raw(F)).sha256===v.fp,'Contrôle local final échoué');
+ phase='cloud et téléphone confirmés';
+ let history='enregistré';
+ try{const h=await v.sb.from('app_sync_history').insert({key_name:C,version:next,value_json:v.p.merged,change_reason:reason,updated_by:v.user});if(h.error)history='non confirmé'}catch(_){history='non confirmé'}
+ out('RÉCONCILIATION VALIDÉE\n749 clients actifs / 3812 interventions\nVersion locale et cloud : 626\nFile clients : vide\nCavro cloud ; Coutarel et Le mer historiques locaux ; Mottet récupéré\nFiches masquées conservées\nHistorique de version : '+history+'\nTransmettez ce résultat avant de rouvrir les applications.');
+ prepared=null;downloaded=false;$('ack').checked=false;
+ }catch(e){out('ARRÊT : '+e.message+'\nÉtat : '+phase+'\nConservez la sauvegarde, ne relancez pas la réparation ni les applications avant diagnostic.');prepared=null;downloaded=false;$('ack').checked=false}finally{busy=false;controls()}};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('out').textContent);$('status').textContent='Résultat copié.'}catch(_){$('status').textContent='Sélectionnez le résultat pour le copier.'}};
+controls();
+</script></body></html>
