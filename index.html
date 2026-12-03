@@ -413,7 +413,15 @@ const deletedAtStartupSet=new Set(deletedAtStartup);
 clients=clients.filter(c=>c&&!deletedAtStartupSet.has(c.id)).map(c=>({...c,email:c.email||"",maintenanceMonth:(Number(c.maintenanceMonth)>=1&&Number(c.maintenanceMonth)<=12?String(Number(c.maintenanceMonth)):""),interventions:Array.isArray(c.interventions)?c.interventions:[]}));
 localStorage.setItem("metier_clients_data_version",CLIENT_DATA_VERSION);
 let current=null;
-function saveAll(){localStorage.setItem(key,JSON.stringify(clients))}
+let clientViewRaw=localStorage.getItem(key);
+function saveAll(){
+ if(localStorage.getItem(key)!==clientViewRaw){
+  alert("Une mise à jour des fiches est arrivée pendant la saisie. Rien n’a été écrasé. Copie les informations saisies si nécessaire, puis rouvre la fiche.");
+  throw Error("Fiches locales actualisées depuis l’ouverture");
+ }
+ localStorage.setItem(key,JSON.stringify(clients));
+ clientViewRaw=localStorage.getItem(key);
+}
 function norm(s){return String(s||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[\s\-().]/g,"")}
 function esc(s){return String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]))}
 function mapsUrl(c){const q=[c.address,c.postal,c.city].filter(Boolean).join(", ");return "https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(q)}
@@ -511,6 +519,7 @@ function newIntervention(){
  if(!window.startInterventionWizard){alert("Centre de notifications indisponible. Rechargez l’application.");return}
  window.startInterventionWizard(client,function(entry){
   if(!clients.some(c=>c.id===client.id)){alert("Cette fiche client n’existe plus.");return false}
+  if(!entry.syncId)entry.syncId=typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():"iv_"+Date.now()+"_"+Math.random().toString(36).slice(2);
   client.interventions.push(entry);
   try{saveAll();if(current&&current.id===client.id)renderClient();return true}
   catch(e){client.interventions.pop();alert("Impossible d’enregistrer l’intervention : "+e.message);return false}
@@ -897,7 +906,7 @@ header{background:linear-gradient(90deg,rgba(2,19,40,.98),rgba(6,42,84,.96) 70%,
 <div id="cloudModal" class="hidden">
   <div class="cloud-card">
     <div class="row" style="justify-content:space-between">
-      <h2 style="margin-top:0">☁️ v1.1 — Synchronisation automatique multi-appareils</h2>
+      <h2 style="margin-top:0">☁️ v1.1 — Synchronisation renforcée V3</h2>
       <button class="secondary" onclick="closeCloudSettings()">✕</button>
     </div>
     <p class="muted">L’application utilise Supabase pour centraliser les données. Le même projet doit être configuré sur tous les téléphones et ordinateurs.</p>
@@ -949,28 +958,39 @@ function keyedClients(list){
  }
  return map;
 }
+// V3 : mêmes valeurs métier qu’au chargement de l’interface ; aucun remplissage
+// cosmétique ne doit transformer toutes les fiches en changements métier.
+function canonicalClient(c){
+ if(c===null||c===undefined)return c;
+ return {...c,email:c.email||"",maintenanceMonth:(Number(c.maintenanceMonth)>=1&&Number(c.maintenanceMonth)<=12?String(Number(c.maintenanceMonth)):""),interventions:Array.isArray(c.interventions)?c.interventions:[]};
+}
+function clientPatch(before,after,previous,deleted){
+ if(!Array.isArray(before)||!Array.isArray(after))return null;
+ const omit=new Set(Array.isArray(deleted)?deleted.map(String):[]);
+ const a=keyedClients(before.filter(c=>c&&!omit.has(String(c.id))));
+ const b=keyedClients(after.filter(c=>c&&!omit.has(String(c.id))));
+ if(!a||!b)return null;
+ const patch=previous?JSON.parse(JSON.stringify(previous)):{kind:"clients",changes:{}};
+ if(patch.kind!=="clients"||!patch.changes)return null;
+ for(const id of omit)delete patch.changes[id];
+ for(const id of new Set([...a.keys(),...b.keys()])){
+  const original=a.get(id)||[],updated=b.get(id)||[];
+  if(sameJSON(original.map(canonicalClient),updated.map(canonicalClient)))continue;
+  if(original.length>1||updated.length>1)return null;
+  const existing=Object.prototype.hasOwnProperty.call(patch.changes,id)?patch.changes[id]:null;
+  const beforeClient=existing?existing.before:(original[0]||null);
+  const afterClient=updated[0]||null;
+  if(sameJSON(canonicalClient(beforeClient),canonicalClient(afterClient)))delete patch.changes[id];
+  else Object.defineProperty(patch.changes,id,{value:{before:beforeClient,after:afterClient},enumerable:true,writable:true,configurable:true});
+ }
+ // Si le navigateur refuse la taille réelle, le setItem échoue et la saisie
+ // reste non validée ; jamais de remplacement du patch par une valeur vide.
+ return patch;
+}
 function changedPatch(k,oldRaw,newRaw,previous){
  const before=decodeRaw(oldRaw),after=decodeRaw(newRaw);
  if(previous && !previous.patch)return null;
- if(k===CLIENTS_KEY){
-  if(!Array.isArray(before)||!Array.isArray(after))return null;
-  const a=keyedClients(before),b=keyedClients(after);
-  if(!a||!b)return null;
-  const patch=previous?JSON.parse(JSON.stringify(previous.patch)):{kind:"clients",changes:{}};
-  if(patch.kind!=="clients")return null;
-  for(const id of new Set([...a.keys(),...b.keys()])){
-   const original=a.get(id)||[],updated=b.get(id)||[];
-   if(sameJSON(original,updated))continue;
-   // A client ID can be shared by two legacy records. Never automatically merge those records.
-   if(original.length>1||updated.length>1)return null;
-   const existing=patch.changes[id];
-   const beforeClient=existing?existing.before:(original[0]||null);
-   const afterClient=updated[0]||null;
-   if(sameJSON(beforeClient,afterClient))delete patch.changes[id];
-   else patch.changes[id]={before:beforeClient,after:afterClient};
-  }
-  return Object.keys(patch.changes).length<=20?patch:null;
- }
+ if(k===CLIENTS_KEY)return clientPatch(before,after,previous?.patch||null,parseValue(DELETED_KEY));
  if(k===SERIAL_KEY){
   if(!before||!after||typeof before!=="object"||typeof after!=="object"||
      Array.isArray(before)||Array.isArray(after))return null;
@@ -1036,7 +1056,7 @@ function changedPatch(k,oldRaw,newRaw,previous){
  }
  return null;
 }
-function mergeInterventions(base,local,remote){
+function mergeLegacyInterventions(base,local,remote){
  if(!Array.isArray(base)||!Array.isArray(local)||!Array.isArray(remote))return null;
  // Fusion à trois versions : conserver aussi les suppressions lors d'ajouts concurrents.
  const key=x=>JSON.stringify(stable(x));
@@ -1073,6 +1093,33 @@ function mergeInterventions(base,local,remote){
  }
  return merged;
 }
+// Les nouvelles interventions ont un identifiant stable. Les anciennes gardent
+// leurs données et utilisent la fusion historique, sans migration automatique.
+function mergeInterventions(base,local,remote){
+ if(![base,local,remote].every(Array.isArray))return null;
+ if(![...base,...local,...remote].some(x=>x&&x.syncId))return mergeLegacyInterventions(base,local,remote);
+ const keyed=xs=>{const m=new Map();for(const x of xs){if(!x?.syncId)continue;if(typeof x.syncId!=="string"||m.has(x.syncId))return null;m.set(x.syncId,x)}return m};
+ const b=keyed(base),l=keyed(local),r=keyed(remote);if(!b||!l||!r)return null;
+ const out=new Map();
+ for(const id of new Set([...b.keys(),...l.keys(),...r.keys()])){
+  const was=b.get(id),ours=l.get(id),theirs=r.get(id);
+  let chosen;
+  if(sameJSON(ours,theirs))chosen=ours;
+  else if(sameJSON(was,ours))chosen=theirs;
+  else if(sameJSON(was,theirs))chosen=ours;
+  else return null;
+  if(chosen!==undefined)out.set(id,chosen);
+ }
+ const legacy=mergeLegacyInterventions(base.filter(x=>!x?.syncId),local.filter(x=>!x?.syncId),remote.filter(x=>!x?.syncId));
+ if(legacy===null)return null;
+ const bins=new Map();for(const x of legacy){const k=JSON.stringify(stable(x));bins.set(k,(bins.get(k)||0)+1)}
+ const merged=[];
+ for(const x of remote.concat(local)){
+  if(x?.syncId){if(out.has(x.syncId)){merged.push(out.get(x.syncId));out.delete(x.syncId)}}
+  else {const k=JSON.stringify(stable(x)),n=bins.get(k)||0;if(n){merged.push(x);bins.set(k,n-1)}}
+ }
+ return merged;
+}
 function mergeClientFields(before,after,remote){
  if(sameJSON(remote,after))return remote;
  if(before===null)return remote===null?after:undefined;
@@ -1082,13 +1129,16 @@ function mergeClientFields(before,after,remote){
  for(const field of new Set([...Object.keys(before),...Object.keys(after)])){
   const was=Object.prototype.hasOwnProperty.call(before,field)?before[field]:undefined;
   const now=Object.prototype.hasOwnProperty.call(after,field)?after[field]:undefined;
-  if(sameJSON(was,now))continue;
+  // Ignore uniquement les normalisations déjà réalisées par le chargement.
+  if(sameJSON(was,now)||sameJSON(canonicalClient(before)[field],canonicalClient(after)[field]))continue;
   const current=Object.prototype.hasOwnProperty.call(remote,field)?remote[field]:undefined;
   let chosen=now;
   if(field==="interventions"&&!sameJSON(current,was)&&!sameJSON(current,now)){
    chosen=mergeInterventions(was,now,current);
    if(chosen===null)return undefined;
-  }else if(!sameJSON(current,was)&&!sameJSON(current,now))return undefined;
+  }else if(!sameJSON(current,was)&&!sameJSON(current,now)&&
+   !sameJSON(canonicalClient(remote)[field],canonicalClient(before)[field])&&
+   !sameJSON(canonicalClient(remote)[field],canonicalClient(after)[field]))return undefined;
   if(chosen===undefined)delete out[field];else out[field]=chosen;
  }
  return out;
@@ -1240,7 +1290,7 @@ function stable(v){
 function sameValue(k,a,b){
   const normal=v=>{
     v=effectiveValue(k,v);
-    if(k===CLIENTS_KEY&&Array.isArray(v))return v.map(c=>({...c,email:c.email||"",maintenanceMonth:c.maintenanceMonth||"",interventions:Array.isArray(c.interventions)?c.interventions:[]})).sort((x,y)=>String(x.id).localeCompare(String(y.id)));
+    if(k===CLIENTS_KEY&&Array.isArray(v))return v.map(canonicalClient).sort((x,y)=>String(x.id).localeCompare(String(y.id)));
     if(k===DELETED_KEY&&Array.isArray(v))return [...v].sort();
     return v;
   };
@@ -1250,13 +1300,25 @@ function applyDeletedClientMarkers(){
   const before=parseValue(CLIENTS_KEY);
   if(!Array.isArray(before))return false;
   const after=effectiveValue(CLIENTS_KEY,before);
-  if(after.length!==before.length){rawSet(CLIENTS_KEY,after);needsRefresh=true;return true}
+  if(after.length!==before.length){
+   // La suppression est une opération métier déjà journalisée séparément.
+   // Ne pas changer le fichier pendant une édition ou un envoi en attente.
+   if(!canRefreshMetierUI()||queue()[CLIENTS_KEY]){needsRefresh=true;pendingClientCloudPull=true;return false}
+   rawSet(CLIENTS_KEY,after);needsRefresh=true;return true
+  }
   return false;
 }
 const CLIENTS_BASELINE_KEY="chabanal_v2_clients_verified_baseline_sha256";
 async function clientFingerprint(raw){
   const bytes=new TextEncoder().encode(raw===null?"":raw);
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+}
+async function rememberClientBaseline(version,expectedRaw){
+ if(expectedRaw===null||localStorage.getItem(CLIENTS_KEY)!==expectedRaw||queue()[CLIENTS_KEY])return false;
+ const fp=await clientFingerprint(expectedRaw);
+ if(localStorage.getItem(CLIENTS_KEY)!==expectedRaw||queue()[CLIENTS_KEY]||Number(meta()[CLIENTS_KEY])!==Number(version))return false;
+ nativeSet.call(localStorage,CLIENTS_BASELINE_KEY,JSON.stringify({version:Number(version),sha256:fp}));
+ return true;
 }
 function backupBeforeRemote(k,old,remoteVersion){
   if(old===null)return true;
@@ -1287,6 +1349,9 @@ function markConflict(k,reason){if(!queue()[k])queueKey(k,reason||"conflict");se
 async function upsertKey(k,value,reason){
  const remote=await pullKey(k),known=Number(meta()[k]||0),remoteVersion=Number(remote?.version||0);
  const startRaw=localStorage.getItem(k),ticket=queue()[k]?.nonce||null;
+ // Ne jamais envoyer une valeur capturée avant une attente réseau.
+ value=decodeRaw(startRaw);
+ if(k===CLIENTS_KEY&&!canRefreshMetierUI())return false;
  let proposed=value;
  if(k===DELETED_KEY){
   proposed=uniqueIds([...uniqueIds(remote?.value_json),...uniqueIds(value)]);
@@ -1298,7 +1363,7 @@ async function upsertKey(k,value,reason){
     await recordConflict(k,value,remote.value_json,known,remoteVersion);
     markConflict(k,"conflict");return false;
    }
-  }else if(remoteVersion>known){
+  }else if(k===CLIENTS_KEY||remoteVersion>known){
    await recordConflict(k,value,remote.value_json,known,remoteVersion);
    markConflict(k,"conflict");return false;
   }
@@ -1309,9 +1374,12 @@ async function upsertKey(k,value,reason){
    unqueueKey(k,ticket);
   }
   const m=meta();m[k]=remoteVersion;setMeta(m);
+  if(k===CLIENTS_KEY)await rememberClientBaseline(remoteVersion,localStorage.getItem(k));
   return true;
  }
  const next=remoteVersion+1,user=(await sb.auth.getUser()).data.user?.id||null;
+ if(localStorage.getItem(k)!==startRaw||(queue()[k]?.nonce||null)!==ticket)return false;
+ if(k===CLIENTS_KEY&&!canRefreshMetierUI())return false;
  const payload={value_json:proposed,version:next,updated_at:new Date().toISOString(),
   updated_by:user,change_reason:reason||"automatic-sync"};
  let result;
@@ -1328,6 +1396,7 @@ async function upsertKey(k,value,reason){
   }else if(k===DELETED_KEY&&!sameValue(k,parseValue(k),proposed))rawSet(k,proposed);
   unqueueKey(k,ticket);
  }
+ if(k===CLIENTS_KEY)await rememberClientBaseline(next,localStorage.getItem(k));
  // Signal léger aux autres terminaux. Sans données personnelles dans le message.
  if(realtimeChannel){
   try{realtimeChannel.send({type:"broadcast",event:"sync-saved",
@@ -1360,9 +1429,11 @@ async function pullAll(){
       continue;
     }
     if(pending){
+      if(k===CLIENTS_KEY&&!canRefreshMetierUI()){needsRefresh=true;pendingClientCloudPull=true;continue}
       if(sameValue(k,local,r.value_json)){
         if(k===CLIENTS_KEY){const filtered=effectiveValue(k,r.value_json);if(!sameValue(k,local,filtered))needsRefresh=true;rawSet(k,filtered)}
         m[k]=rv;setMeta(m);unqueueKey(k);
+        if(k===CLIENTS_KEY)await rememberClientBaseline(rv,localStorage.getItem(k));
       }
       // When pending, let flushQueue perform a safe three-way reconciliation.
       // An unresolved edit stays queued rather than replacing either copy.
@@ -1413,6 +1484,7 @@ async function flushQueue(){
   if(!await ensureAuth())return;
   for(const k of Object.keys(queue())){
     if(!CLOUD_KEYS.includes(k))continue;
+    if(k===CLIENTS_KEY&&!canRefreshMetierUI())continue;
     try{await upsertKey(k,parseValue(k),queue()[k]?.reason||"automatic-queue")}
     catch(e){console.error("Envoi reporté",k,e);markConflict(k,"retry")}
   }
@@ -1447,6 +1519,7 @@ function refreshMetierFromCloud(){
    clients=data.map(c=>({...c,email:c.email||"",
     maintenanceMonth:(Number(c.maintenanceMonth)>=1&&Number(c.maintenanceMonth)<=12?String(Number(c.maintenanceMonth)):""),
     interventions:Array.isArray(c.interventions)?c.interventions:[]}));
+   clientViewRaw=localStorage.getItem(CLIENTS_KEY);
   }
   // Important : la fiche actuellement ouverte doit pointer vers les nouvelles données.
   if(prevId)current=clients.find(c=>c.id===prevId)||null;
@@ -1483,12 +1556,12 @@ function refreshMetierFromCloud(){
 window.refreshMetierFromCloud=refreshMetierFromCloud;
 // Appliquer une mise à jour différée dès que l'utilisateur quitte son champ ou son formulaire.
 function scheduleDeferredMetierRefresh(){
- if(!needsRefresh)return;
+ if(!needsRefresh&&!queue()[CLIENTS_KEY])return;
  clearTimeout(window.__deferredMetierRefresh);
  window.__deferredMetierRefresh=setTimeout(()=>{
-  if(!needsRefresh||!canRefreshMetierUI())return;
-  if(pendingClientCloudPull)autoStartCloud().catch(console.error);
-  else refreshMetierFromCloud();
+  if(!canRefreshMetierUI())return;
+  if(pendingClientCloudPull||queue()[CLIENTS_KEY])autoStartCloud().catch(console.error);
+  else if(needsRefresh)refreshMetierFromCloud();
  },200);
 }
 document.addEventListener("focusout",scheduleDeferredMetierRefresh);
@@ -1545,7 +1618,7 @@ async function autoStartCloud(){
       await flushQueue();
       await startRealtime();
       if(needsRefresh&&!refreshMetierFromCloud())setStatus("Mise à jour reçue — affichage différé pendant la saisie","cloud-warn");
-      else if(Object.keys(queue()).length)setStatus("⚠️ Synchronisation partielle : modifications en conflit conservées","cloud-warn");
+      else if(Object.keys(queue()).length)setStatus(!canRefreshMetierUI()&&queue()[CLIENTS_KEY]?"☁️ Enregistrement local — envoi différé pendant la saisie":"⚠️ Synchronisation partielle : modifications en conflit conservées","cloud-warn");
       else setStatus("☁️ Synchronisation automatique active","cloud-ok");
       return Object.keys(queue()).length===0;
     }catch(e){
