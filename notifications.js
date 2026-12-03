@@ -101,8 +101,9 @@ function renderList(){
     const date=n.interventionDate||"",created=n.createdAt?new Date(n.createdAt).toLocaleString("fr-FR"):"";
     let action='';
     if(tab==="pending")action='<button type="button" class="primary small" data-next-status="treated" data-notification-id="'+safe(n.id)+'">✓ Commandé</button>';
-    else if(tab==="treated")action='<button type="button" class="primary small" data-next-status="sav_done" data-notification-id="'+safe(n.id)+'">✓ SAV ok</button>';
-    else action='<span class="badge">✓ SAV terminé</span>';
+    else if(tab==="treated")action='<button type="button" class="secondary small" data-next-status="pending" data-notification-id="'+safe(n.id)+'" title="Annuler le passage en Commandé">↶ À commander</button>'+
+      '<button type="button" class="primary small" data-next-status="sav_done" data-notification-id="'+safe(n.id)+'">✓ SAV ok</button>';
+    else action='<button type="button" class="secondary small" data-next-status="treated" data-notification-id="'+safe(n.id)+'" title="Rouvrir le SAV et revenir à Commandé">↶ Commandé</button><span class="badge">✓ SAV terminé</span>';
     const dateInfo=tab==="sav_done"&&n.savCompletedAt?"SAV terminé le "+new Date(n.savCompletedAt).toLocaleString("fr-FR"):
       tab==="treated"&&n.treatedAt?"Commandée le "+new Date(n.treatedAt).toLocaleString("fr-FR"):"Créée le "+created;
     return '<article class="piece-notification" id="piece-row-'+safe(n.id)+'" data-order-id="'+safe(n.id)+'">'+
@@ -202,13 +203,19 @@ window.openClientOrders=function(clientId){
 };
 window.advancePieceNotification=function(id,next){
   const data=getAll(),n=data[id];if(!n||n.deleted)return;
-  const status=normalizedStatus(n);
+  const status=normalizedStatus(n),now=new Date().toISOString();
   if(status==="pending"&&next==="treated"){
-    data[id]={...n,status:"treated",treatedAt:n.treatedAt||new Date().toISOString()};
+    data[id]={...n,status:"treated",treatedAt:now,savCompletedAt:null,statusChangedAt:now,statusChangeDirection:"forward"};
   }else if(status==="treated"&&next==="sav_done"){
-    data[id]={...n,status:"sav_done",treatedAt:n.treatedAt||new Date().toISOString(),savCompletedAt:new Date().toISOString()};
-  }else return;
-  if(saveAll(data)){updateCount();updateClientBadge();renderAll();}
+    data[id]={...n,status:"sav_done",treatedAt:n.treatedAt||now,savCompletedAt:now,statusChangedAt:now,statusChangeDirection:"forward"};
+  }else if(status==="sav_done"&&next==="treated"){
+    data[id]={...n,status:"treated",savCompletedAt:null,statusChangedAt:now,statusChangeDirection:"backward"};
+  }else if(status==="treated"&&next==="pending"){
+    data[id]={...n,status:"pending",treatedAt:null,savCompletedAt:null,statusChangedAt:now,statusChangeDirection:"backward"};
+  }else return false;
+  if(!saveAll(data))return false;
+  window.refreshNotificationsCenter();
+  return true;
 };
 window.deletePieceNotification=function(id){
   const data=getAll(),n=data[id];
