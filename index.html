@@ -1270,7 +1270,12 @@ const BACKUP_PREFIX="chabanal_v2_local_backup_20261011_";
 const SERIAL_KEY="metier_equipement_numeros_serie_v1";
 const NOTIF_KEY="metier_notifications_pieces_v1";
 let syncPromise=null,needsRefresh=false,realtimeRetry=null,pendingClientCloudPull=false;
-function rawSet(k,v){nativeSet.call(localStorage,k,JSON.stringify(v));if(k===HOURS_KEY&&typeof window.recoveryHoursRemoteUpdate==="function")window.recoveryHoursRemoteUpdate()}
+function rawSet(k,v){
+ const raw=JSON.stringify(v),changed=localStorage.getItem(k)!==raw;
+ if(changed)nativeSet.call(localStorage,k,raw);
+ if(k===CLIENTS_KEY&&changed)needsRefresh=true;
+ if(k===HOURS_KEY&&typeof window.recoveryHoursRemoteUpdate==="function")window.recoveryHoursRemoteUpdate()
+}
 function rawDelete(k){nativeRemove.call(localStorage,k)}
 function parseValue(k){const v=localStorage.getItem(k);if(v===null)return null;try{return JSON.parse(v)}catch(e){return v}}
 function uniqueIds(x){return Array.from(new Set(Array.isArray(x)?x:[]))}
@@ -1313,8 +1318,8 @@ async function clientFingerprint(raw){
   const bytes=new TextEncoder().encode(raw===null?"":raw);
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
 }
-async function rememberClientBaseline(version,expectedRaw){
- if(expectedRaw===null||localStorage.getItem(CLIENTS_KEY)!==expectedRaw||queue()[CLIENTS_KEY])return false;
+async function rememberClientBaseline(version,expectedRaw,verifiedValue){
+ if(expectedRaw===null||localStorage.getItem(CLIENTS_KEY)!==expectedRaw||queue()[CLIENTS_KEY]||!sameValue(CLIENTS_KEY,decodeRaw(expectedRaw),verifiedValue))return false;
  const fp=await clientFingerprint(expectedRaw);
  if(localStorage.getItem(CLIENTS_KEY)!==expectedRaw||queue()[CLIENTS_KEY]||Number(meta()[CLIENTS_KEY])!==Number(version))return false;
  nativeSet.call(localStorage,CLIENTS_BASELINE_KEY,JSON.stringify({version:Number(version),sha256:fp}));
@@ -1352,6 +1357,7 @@ async function upsertKey(k,value,reason){
  // Ne jamais envoyer une valeur capturée avant une attente réseau.
  value=decodeRaw(startRaw);
  if(k===CLIENTS_KEY&&!canRefreshMetierUI())return false;
+ if(k===CLIENTS_KEY&&!remote&&known>0){markConflict(k,"remote-missing");return false}
  let proposed=value;
  if(k===DELETED_KEY){
   proposed=uniqueIds([...uniqueIds(remote?.value_json),...uniqueIds(value)]);
@@ -1370,11 +1376,12 @@ async function upsertKey(k,value,reason){
  }
  if(remote&&sameValue(k,proposed,remote.value_json)){
   if(localStorage.getItem(k)===startRaw&&(!ticket||queue()[k]?.nonce===ticket)){
+   if(k===CLIENTS_KEY&&!canRefreshMetierUI()&&!sameValue(k,value,remote.value_json)){needsRefresh=true;pendingClientCloudPull=true;return false}
    if(!sameValue(k,value,remote.value_json)){rawSet(k,effectiveValue(k,remote.value_json));needsRefresh=true}
    unqueueKey(k,ticket);
   }
   const m=meta();m[k]=remoteVersion;setMeta(m);
-  if(k===CLIENTS_KEY)await rememberClientBaseline(remoteVersion,localStorage.getItem(k));
+  if(k===CLIENTS_KEY)await rememberClientBaseline(remoteVersion,localStorage.getItem(k),remote.value_json);
   return true;
  }
  const next=remoteVersion+1,user=(await sb.auth.getUser()).data.user?.id||null;
@@ -1390,13 +1397,14 @@ async function upsertKey(k,value,reason){
   markConflict(k,"retry");return false;
  }
  const m=meta();m[k]=next;setMeta(m);
- if(localStorage.getItem(k)===startRaw&&(!ticket||queue()[k]?.nonce===ticket)){
+ if(localStorage.getItem(k)===startRaw&&(!ticket||queue()[k]?.nonce===ticket)&&
+    !(k===CLIENTS_KEY&&!canRefreshMetierUI()&&!sameValue(k,value,proposed))){
   if(!sameValue(k,value,proposed)){
    rawSet(k,effectiveValue(k,proposed));needsRefresh=true;
   }else if(k===DELETED_KEY&&!sameValue(k,parseValue(k),proposed))rawSet(k,proposed);
   unqueueKey(k,ticket);
- }
- if(k===CLIENTS_KEY)await rememberClientBaseline(next,localStorage.getItem(k));
+ }else if(k===CLIENTS_KEY){needsRefresh=true;pendingClientCloudPull=true}
+ if(k===CLIENTS_KEY)await rememberClientBaseline(next,localStorage.getItem(k),proposed);
  // Signal léger aux autres terminaux. Sans données personnelles dans le message.
  if(realtimeChannel){
   try{realtimeChannel.send({type:"broadcast",event:"sync-saved",
@@ -1433,7 +1441,7 @@ async function pullAll(){
       if(sameValue(k,local,r.value_json)){
         if(k===CLIENTS_KEY){const filtered=effectiveValue(k,r.value_json);if(!sameValue(k,local,filtered))needsRefresh=true;rawSet(k,filtered)}
         m[k]=rv;setMeta(m);unqueueKey(k);
-        if(k===CLIENTS_KEY)await rememberClientBaseline(rv,localStorage.getItem(k));
+        if(k===CLIENTS_KEY)await rememberClientBaseline(rv,localStorage.getItem(k),r.value_json);
       }
       // When pending, let flushQueue perform a safe three-way reconciliation.
       // An unresolved edit stays queued rather than replacing either copy.
@@ -1461,9 +1469,10 @@ async function pullAll(){
           const raw=localStorage.getItem(k);
           let baseline=null;
           try{baseline=JSON.parse(localStorage.getItem(CLIENTS_BASELINE_KEY)||"null")}catch(e){}
-          if(!baseline||baseline.version!==known||baseline.sha256!==await clientFingerprint(raw)||localStorage.getItem(k)!==raw){
+          if(!baseline||baseline.version!==known||baseline.sha256!==await clientFingerprint(raw)||localStorage.getItem(k)!==raw||queue()[k]||Number(meta()[k]||0)!==known){
             markConflict(k,"baseline-mismatch");continue;
           }
+          if(!canRefreshMetierUI()){needsRefresh=true;pendingClientCloudPull=true;continue}
         }else if(!backupBeforeRemote(k,local,rv)){markConflict(k,"backup-required");continue}
       }
       if(!sameValue(k,local,next)){if(next===null)rawDelete(k);else rawSet(k,next);needsRefresh=true}
