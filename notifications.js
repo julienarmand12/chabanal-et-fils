@@ -314,14 +314,16 @@ window.startInterventionWizard=function(client,onSave){
       // Le texte validé pour les pièces sert de saisie initiale de l'intervention.
       const prefill=orderId?(orderDescription||getAll()[orderId]?.description||""):"";
       const statsChoices=statisticsEquipmentOptions();
-      const option=(value,label)=>'<option value="'+safe(value)+'">'+safe(label)+'</option>';
-      const options=(pairs)=>option("","Non renseigné")+pairs.map(([v,l])=>option(v,l)).join("");
+      // Valeurs métier par défaut : entretien, chaudière sans modèle imposé, intervention résolue.
+      const defaultBoiler=statsChoices.findIndex(x=>x.meta.equipmentType==="chaudiere"&&!x.meta.equipmentModelId&&!x.meta.equipmentInstallationId);
+      const option=(value,label,selected=false)=>'<option value="'+safe(value)+'"'+(selected?' selected':'')+'>'+safe(label)+'</option>';
+      const options=(pairs,defaultValue)=>option("","Non renseigné")+pairs.map(([v,l])=>option(v,l,v===defaultValue)).join("");
       const statsFields='<details style="margin:10px 0;padding:10px"><summary style="cursor:pointer;color:#dcc292">Informations statistiques (facultatif)</summary>'+
-        '<label for="wizardStatsNature">Nature de l’intervention</label><select id="wizardStatsNature">'+options([["entretien","Entretien"],["depannage","Dépannage"],["sav","SAV"],["mixte","Entretien + dépannage"],["devis","Devis"],["installation","Installation"],["autre","Autre"]])+'</select>'+
-        '<label for="wizardStatsEquipment">Équipement concerné</label><select id="wizardStatsEquipment">'+option("","Non renseigné")+statsChoices.map((x,j)=>option(String(j),x.label)).join("")+'</select>'+
+        '<label for="wizardStatsNature">Nature de l’intervention</label><select id="wizardStatsNature">'+options([["entretien","Entretien"],["depannage","Dépannage"],["sav","SAV"],["mixte","Entretien + dépannage"],["devis","Devis"],["installation","Installation"],["autre","Autre"]],"entretien")+'</select>'+
+        '<label for="wizardStatsEquipment">Équipement concerné</label><select id="wizardStatsEquipment">'+option("","Non renseigné")+statsChoices.map((x,j)=>option(String(j),x.label,j===defaultBoiler)).join("")+'</select>'+
         '<div id="wizardStatsTechnical" hidden><label for="wizardStatsComponent">Composant concerné</label><input id="wizardStatsComponent" maxlength="100" placeholder="Ex. circulateur, vase d’expansion" list="wizardStatsParts"><datalist id="wizardStatsParts">'+["Vase d’expansion","Circulateur","Électrodes","Carte électronique","Sonde","Ventilateur","Vanne trois voies","Échangeur","Disconnecteur","Soupape","Gicleur","Brûleur","Pressostat","Compresseur"].map(x=>option(x,x)).join("")+'</datalist>'+
         '<label for="wizardStatsCode">Code défaut</label><input id="wizardStatsCode" maxlength="30" placeholder="Ex. F28"></div>'+
-        '<label for="wizardStatsOutcome">Résultat</label><select id="wizardStatsOutcome">'+options([["resolved","Terminée / résolue"],["return","Retour nécessaire"],["waiting_part","En attente de pièce"]])+'</select></details>';
+        '<label for="wizardStatsOutcome">Résultat</label><select id="wizardStatsOutcome">'+options([["resolved","Terminée / résolue"],["return","Retour nécessaire"],["waiting_part","En attente de pièce"]],"resolved")+'</select></details>';
       stage.innerHTML='<p class="muted">'+(wantOrder?"4.":"3.")+' Description de l’intervention</p>'+
         (orderId?'<p class="piece-saved-note">✓ Commande enregistrée dans les notifications.</p>':"")+
         '<label for="wizardInterventionDescription">Description de l’intervention</label>'+
