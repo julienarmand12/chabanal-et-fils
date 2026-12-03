@@ -1142,15 +1142,23 @@ function mergePending(k,patch,remote){
     if(change.after===null)delete out[id];else out[id]=change.after;
     continue;
    }
-   // Conflit entre deux appareils : garder l'étape la plus avancée.
+   // En concurrence, conserver la règle historique pour les avancements seuls.
+   // Un retour volontaire incompatible doit être arbitré, jamais annulé silencieusement.
    const after=change.after;
    if(after&&theirs&&after.id===theirs.id&&after.clientId===theirs.clientId&&
       after.clientName===theirs.clientName&&after.description===theirs.description&&
       after.interventionDate===theirs.interventionDate&&after.createdAt===theirs.createdAt){
     const rank=s=>s==="sav_done"?2:s==="treated"?1:0;
+    const before=change.before;
+    const isRollback=record=>before&&(
+      rank(record.status)<rank(before.status)||
+      (record.statusChangeDirection==="backward"&&record.statusChangedAt!==before.statusChangedAt)
+    );
+    if(isRollback(after)||isRollback(theirs))return null;
     const winner=rank(after.status)>=rank(theirs.status)?after:theirs;
     const finalStatus=rank(winner.status)===2?"sav_done":rank(winner.status)===1?"treated":"pending";
     out[id]={...theirs,status:finalStatus,
+      ...(winner.statusChangedAt?{statusChangedAt:winner.statusChangedAt,statusChangeDirection:winner.statusChangeDirection||"forward"}:{}),
       treatedAt:finalStatus!=="pending"?(theirs.treatedAt||after.treatedAt||new Date().toISOString()):null,
       savCompletedAt:finalStatus==="sav_done"?(theirs.savCompletedAt||after.savCompletedAt||new Date().toISOString()):null};
     continue;
