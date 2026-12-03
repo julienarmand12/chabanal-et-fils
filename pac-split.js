@@ -11,6 +11,7 @@ const GROUP_PREFIX="__pac_installation_v1__";
 const SIZES={mono:1,bi:2,tri:3,quadri:4};
 const LABELS={mono:"Mono split",bi:"Bi split",tri:"Tri split",quadri:"Quadri split"};
 const ROLE_LABELS={outdoor:"Groupe extérieur",indoor:"Unité intérieure"};
+const ladderValue=v=>v==="oui"||v==="non"?v:"";
 let catalogTab="outdoor",draft=null;
 
 const e=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -219,6 +220,7 @@ function pickModels(kind,chosen){
 function introData(){
  if(!draft)return;
  draft.split=get("pac-split-size")?.value||draft.split;
+ draft.echelle=ladderValue(get("pac-ladder")?.value);
  draft.outdoor={modelId:get("pac-outdoor-model")?.value||"",serial:get("pac-outdoor-serial")?.value.trim()||"",year:get("pac-outdoor-year")?.value.trim()||""};
 }
 function indoorData(){
@@ -238,6 +240,10 @@ function wizardMarkup(){
    inner+='<div class="pac-wizard-fields">'+
    '<div><label for="pac-split-size">Configuration *</label><select id="pac-split-size" class="model-search">'+
    Object.keys(SIZES).map(v=>'<option value="'+v+'" '+(draft.split===v?"selected":"")+'>'+LABELS[v]+' ('+SIZES[v]+' unité'+(SIZES[v]===1?"":"s")+' intérieure'+(SIZES[v]===1?"":"s")+')</option>').join("")+'</select></div>'+
+   '<div><label for="pac-ladder">Échelle</label><select id="pac-ladder" class="model-search">'+
+   '<option value="" disabled '+(!draft.echelle?"selected":"")+'>Choisir…</option>'+
+   '<option value="oui" '+(draft.echelle==="oui"?"selected":"")+'>Oui</option>'+
+   '<option value="non" '+(draft.echelle==="non"?"selected":"")+'>Non</option></select></div>'+
    '<h3>Groupe extérieur</h3>'+
    '<div><label for="pac-outdoor-model">Modèle du groupe extérieur *</label><select id="pac-outdoor-model" class="model-search">'+pickModels("outdoor",draft.outdoor.modelId)+'</select></div>'+
    '<div><label for="pac-outdoor-serial">Numéro de série du groupe extérieur</label><div class="pac-serial-scan-row"><input id="pac-outdoor-serial" maxlength="200" value="'+e(draft.outdoor.serial)+'" placeholder="Numéro de série extérieur"><button type="button" class="secondary pac-scan-trigger" data-pac-scan-target="pac-outdoor-serial">📷 Scanner</button></div></div>'+
@@ -273,6 +279,7 @@ function newWizard(editId){
  if(editId&&!existing)return;
  draft={
   id:existing?.id||null,clientId:current.id,step:1,split:existing?.split in SIZES?existing.split:"mono",
+  echelle:ladderValue(existing?.echelle),
   outdoor:{modelId:existing?.outdoor?.modelId||"",serial:existing?.outdoor?.serial||"",year:existing?.outdoor?.year||""},
   indoors:Array.isArray(existing?.indoors)?existing.indoors.map(u=>({modelId:u.modelId||"",serial:u.serial||"",year:u.year||""})):[]
  };
@@ -300,6 +307,7 @@ function newWizard(editId){
      if(!draft.indoors.every(x=>validYear(x.year))){alert("Les années des unités intérieures doivent comporter 4 chiffres.");return}
      const saved={
       id:draft.id||makeId(),split:draft.split,outdoor:{...draft.outdoor},
+      ...(draft.echelle?{echelle:draft.echelle}:{}),
       indoors:draft.indoors.map(u=>({...u})),updatedAt:new Date().toISOString()
      };
      // Toutes les occurrences gardent leur propre modèle ET leur propre numéro de série.
@@ -353,6 +361,7 @@ function groupedCard(g,expanded){
  const count=SIZES[g.split]||inner.length;
  const title=outer?modelName(outer):"Groupe extérieur — modèle introuvable";
  let details='<div class="pac-compact-details">'+
+  '<div class="pac-compact-info">Échelle : '+(g.echelle==="oui"?"Oui":g.echelle==="non"?"Non":"Non renseignée")+'</div>'+
   '<div class="pac-compact-info"><strong>Groupe extérieur</strong></div>'+
   '<div class="pac-unit-entry">'+
   (outer?'<button type="button" class="pac-model-link" data-pac-model="'+e(outer.id)+'">'+e(modelName(outer))+' ›</button>':'<strong>Modèle introuvable</strong>')+
