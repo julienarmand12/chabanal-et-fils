@@ -1,0 +1,69 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Comparaison ciblée — Chabanal</title><style>body{font:16px system-ui;background:#081d32;color:#edf4ff;max-width:740px;margin:auto;padding:18px}button{background:#176ebd;color:white;border:0;border-radius:8px;padding:13px;margin:6px 0;font:inherit;font-weight:bold}button:disabled{opacity:.45}pre,.field{background:#112e49;padding:14px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}label{display:block;margin:10px 0}a{color:#a7d7ff}</style><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script></head><body><h1>Diagnostic intégral des écarts — V3</h1><p>Téléphone 1 uniquement. Lecture seule : aucune écriture des données métier, ni locale ni cloud. Fermez l'application avant d'utiliser cette page.</p><button id="go">Comparer intégralement</button><pre id="out">En attente.</pre><h2>Choisir les informations correctes pour chaque écart</h2><p>Les valeurs sont visibles uniquement sur votre téléphone. Aucun choix n'est enregistré dans la base.</p><div id="choices"></div><button id="backup" disabled>Télécharger la sauvegarde locale et cloud</button><p>Conservez le fichier en privé, ne le transmettez pas.</p><button id="copy" disabled>Copier le rapport et les choix</button><p id="status"></p><script>
+'use strict';
+const C='metier_clients_v1_2_corrigee',D='metier_clients_deleted_v1',Q='chabanal_v2_sync_queue',M='chabanal_v2_cloud_meta',K='chabanal_v2_cloud_config',ID='client_Cavro_33c62de8',MID='client_1796296795213';
+const $=id=>document.getElementById(id),raw=k=>localStorage.getItem(k),read=k=>JSON.parse(raw(k)||'null');
+const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+const sig=x=>JSON.stringify(stable(x)),eq=(a,b)=>sig(a)===sig(b),own=(x,k)=>Object.prototype.hasOwnProperty.call(x,k);
+const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
+const fields=(a,b)=>[...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>own(a,k)!==own(b,k)||!eq(a[k],b[k])).sort();
+const groups=xs=>{const m=new Map();for(const x of xs){assert(x&&x.id!=null,'Fiche sans ID');const id=String(x.id);if(!m.has(id))m.set(id,[]);m.get(id).push(x)}return m};
+const map=xs=>new Map([...groups(xs)].filter(([k,v])=>v.length===1).map(([k,v])=>[k,v[0]]));
+const dup=xs=>[...groups(xs)].filter(([k,v])=>v.length>1).length;
+const bag=xs=>xs.map(sig).sort();
+const count=xs=>xs.reduce((n,x)=>n+(Array.isArray(x.interventions)?x.interventions.length:0),0);
+const format=(x,k)=>!own(x,k)?'(champ absent)':x[k]===null?'(null)':x[k]===''?'(vide)':typeof x[k]==='string'?x[k]:JSON.stringify(x[k]);
+let report='', snapshot=null, choiceFields=[];
+$('go').onclick=async()=>{
+ $('go').disabled=true;$('copy').disabled=true;$('backup').disabled=true;$('choices').replaceChildren();snapshot=null;report='';choiceFields=[];
+ $('out').textContent='Comparaison en cours…';
+ try{
+ const snap=Object.fromEntries([C,D,Q,M].map(k=>[k,raw(k)])),l=JSON.parse(snap[C]),d=JSON.parse(snap[D]||'[]'),q=JSON.parse(snap[Q]||'{}'),m=JSON.parse(snap[M]||'{}'),cfg=read(K);
+ assert(Array.isArray(l)&&Array.isArray(d),'Format local inattendu');
+ assert(cfg?.url&&cfg?.key&&window.supabase,'Configuration indisponible');
+ const sb=window.supabase.createClient(cfg.url,cfg.key,{auth:{persistSession:true,autoRefreshToken:false,detectSessionInUrl:false,storage:localStorage}});
+ const sess=await sb.auth.getSession();assert(!sess.error&&sess.data.session,'Session absente');
+ const [a,b]=await Promise.all([sb.from('app_sync_state').select('value_json,version').eq('key_name',C).single(),sb.from('app_sync_state').select('value_json,version').eq('key_name',D).single()]);
+ assert(!a.error&&!b.error&&Array.isArray(a.data?.value_json)&&Array.isArray(b.data?.value_json),'Lecture cloud impossible');
+ const r=a.data.value_json,rd=b.data.value_json;
+ const deletionEqual=eq(d.map(sig).sort(),rd.map(sig).sort());
+ const goneLocal=new Set(d.map(x=>String(typeof x==='object'?x?.id:x))),goneCloud=new Set(rd.map(x=>String(typeof x==='object'?x?.id:x)));
+ const activeL=l.filter(x=>!goneLocal.has(String(x.id))),activeR=r.filter(x=>!goneCloud.has(String(x.id)));
+ const hiddenL=l.filter(x=>goneLocal.has(String(x.id))),hiddenR=r.filter(x=>goneCloud.has(String(x.id)));
+ const hiddenEqual=eq(bag(hiddenL),bag(hiddenR));
+ const dupL=dup(activeL),dupR=dup(activeR),A=map(activeL),B=map(activeR),onlyL=[...A.keys()].filter(k=>!B.has(k)),onlyR=[...B.keys()].filter(k=>!A.has(k)),different=[...A.keys()].filter(k=>B.has(k)&&!eq(A.get(k),B.get(k)));
+ const lc=A.get(ID),rc=B.get(ID),expected=['addressComplement','city','contractType','isNew'],df=lc&&rc?fields(lc,rc):[];
+ const normal=x=>({...x,email:x.email||"",maintenanceMonth:x.maintenanceMonth||"",interventions:Array.isArray(x.interventions)?x.interventions:[]});
+ let base=null,baseStatus="indisponible";
+ try{const h=await sb.from('app_sync_history').select('value_json').eq('key_name',C).eq('version',Number(m[C])).limit(2);if(!h.error&&h.data?.length===1&&Array.isArray(h.data[0].value_json)){base=groups(h.data[0].value_json);baseStatus="disponible"}else baseStatus=h.error?"lecture non autorisée ou indisponible":"version absente ou non unique"}catch(_){}
+ const details=different.map((id,i)=>{const a=A.get(id),b=B.get(id),hist=base?.get(id),c=hist?.length===1?hist[0]:null;return {id,index:i+1,a,b,c,keys:fields(a,b),normalEqual:eq(normal(a),normal(b))}});
+ const ok=!!lc&&!!rc&&dupL===0&&dupR===0&&hiddenEqual&&onlyL.length===0&&onlyR.length===1&&onlyR[0]===MID&&different.length===1&&different[0]===ID&&eq(df,expected)&&deletionEqual&&(!!lc&&!!rc&&eq(lc.interventions,rc.interventions))&&Object.keys(q).length===1&&q[C]?.reason==='automatic-write'&&!q[C]?.patch&&Number(m[C])===619&&q[C]?.queuedAt==='2026-12-03T16:16:24.464Z';
+ assert(Object.keys(snap).every(k=>raw(k)===snap[k]),'Données locales modifiées pendant la lecture');
+ report=['DIAGNOSTIC CIBLÉ — LECTURE SEULE','Version locale : '+m[C]+' / cloud : '+a.data.version,'Fiches actives local/cloud : '+activeL.length+'/'+activeR.length,'Interventions actives local/cloud : '+count(activeL)+'/'+count(activeR),'Fiches actives uniquement local/cloud (ID uniques) : '+onlyL.length+'/'+onlyR.length,'Fiches actives communes différentes (TOUS les champs) : '+different.length,'Doublons actifs local/cloud (ID) : '+dupL+'/'+dupR,'Doublons bruts local/cloud (ID) : '+dup(l)+'/'+dup(r),'Doublons masqués local/cloud (ID) : '+dup(hiddenL)+'/'+dup(hiddenR),'Fiches masquées local/cloud : '+hiddenL.length+'/'+hiddenR.length,'Fiches masquées strictement identiques (multiplicités incluses) : '+(hiddenEqual?'oui':'non'),'Mottet uniquement cloud : '+(onlyR.includes(MID)?'oui':'non'),'Cavro différente : '+(different.includes(ID)?'oui':'non'),'Champs Cavro : '+df.join(', '),'Historique Cavro strictement identique : '+((!!lc&&!!rc&&eq(lc.interventions,rc.interventions))?'oui':'non'),'Suppressions identiques : '+(deletionEqual?'oui':'non'),'File clients sans patch : '+(q[C]&&!q[C].patch?'oui':'non'),'Conditions anciennes V2 (informatif uniquement) : '+(ok?'VALIDÉES':'NON VALIDÉES — ne rien modifier')].join('\n');
+ report+="\nHistorique de la version locale : "+baseStatus+"\nÉcarts actifs après normalisation métier : "+details.filter(x=>!x.normalEqual).length+"\nDÉTAIL INTÉGRAL (sans valeurs personnelles) :";
+ for(const x of details){report+="\n• "+String(x.a.name||x.b.name||'Client')+" | ID "+x.id+" | "+(x.normalEqual?"format uniquement (selon le moteur de synchro)":"écart métier")+" | champs : "+x.keys.join(", ");
+ for(const k of x.keys){const equalField=(p,t)=>own(p,k)===own(t,k)&&eq(p[k],t[k]);const dir=!x.c?"base indisponible":equalField(x.a,x.c)?"local identique à la base (cloud modifié)":equalField(x.b,x.c)?"cloud identique à la base (local modifié)":"les deux divergent de la base";report+="\n  "+k+" : "+dir;}
+ }
+ report+="\nLes fiches masquées sont exclues par le moteur de synchronisation ; elles ne seront ni restaurées ni supprimées dans Supabase.";
+ $('out').textContent=report;
+ snapshot={createdAt:new Date().toISOString(),local:snap,cloud:{clients:r,deleted:rd,version:a.data.version,deletedVersion:b.data.version}};
+ $('backup').disabled=false;
+ const labels={addressComplement:'Complément d’adresse',city:'Commune',contractType:'Contrat',isNew:'Indicateur nouveau client'};
+ for(const item of details){const h2=document.createElement('h3');h2.textContent=String(item.a.name||item.b.name||'Client')+(item.normalEqual?' — format uniquement':'');$('choices').append(h2);
+ for(const k of item.keys){
+ const div=document.createElement('div');div.className='field';
+ const h=document.createElement('strong');h.textContent=labels[k]||k;div.append(h);
+ const name='choice-'+choiceFields.length;choiceFields.push({name,id:item.id,key:k});
+ for(const [label,x,v] of [['Téléphone 1',item.a,'local'],['Cloud',item.b,'cloud']]){
+ const el=document.createElement('label'),input=document.createElement('input');input.type='radio';input.name=name;input.value=v;
+ if(item.id===ID&&expected.includes(k)&&v==='cloud')input.checked=true;
+ if(item.normalEqual&&v==='cloud')input.checked=true;
+ el.append(input,document.createTextNode(label+' : '+format(x,k)));div.append(el);
+ }$('choices').append(div);
+ }}
+ $('copy').disabled=false;
+ }catch(e){$('out').textContent='ARRÊT : '+e.message+'\nAucune donnée métier modifiée.'}
+ finally{$('go').disabled=false}
+};
+$('copy').onclick=async()=>{let lines=[report,'Choix (sans valeurs personnelles) :'];for(const f of choiceFields){const el=document.querySelector('input[name="'+f.name+'"]:checked');lines.push(f.id+' | '+f.key+' : '+(el?el.value:'non choisi'))}const t=lines.join('\n');try{await navigator.clipboard.writeText(t);$('status').textContent='Rapport copié.'}catch(e){$('out').textContent=t;$('status').textContent='Sélectionnez le rapport pour le copier.'}};
+$('backup').onclick=()=>{if(!snapshot)return;const u=URL.createObjectURL(new Blob([JSON.stringify(snapshot)],{type:'application/json'})),a=document.createElement('a');a.href=u;a.download='chabanal-sauvegarde-cavro-mottet-20261203.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000);$('status').textContent='Vérifiez que le fichier est bien téléchargé. Conservez-le en privé.'};
+</script></body></html>
