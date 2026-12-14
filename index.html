@@ -1389,6 +1389,12 @@ async function upsertKey(k,value,reason){
   const patch=queue()[k]?.patch||null;
   if(patch){
    proposed=mergePending(k,patch,remote.value_json);
+   // Un patch limité aux fiches masquées ne prouve pas l'absence
+   // d'autres changements locaux non journalisés : vérifier l'historique.
+   if(k===CLIENTS_KEY&&patch.kind==="clients"&&patch.changes){
+    const deleted=new Set(uniqueIds(parseValue(DELETED_KEY)).map(String));
+    if(!Object.keys(patch.changes).some(id=>!deleted.has(String(id))))proposed=null;
+   }
    if(proposed===null){
     if(k===CLIENTS_KEY&&remoteVersion>=known&&await verifiedUnchangedClientQueue(value,known,patch,startRaw,ticket)){
      proposed=remote.value_json;
@@ -1406,6 +1412,8 @@ async function upsertKey(k,value,reason){
    }
   }
  }
+ // Une saisie intervenue durant la lecture historique invalide la tentative.
+ if(localStorage.getItem(k)!==startRaw||(queue()[k]?.nonce||null)!==ticket)return false;
  if(remote&&sameValue(k,proposed,remote.value_json)){
   if(localStorage.getItem(k)===startRaw&&(!ticket||queue()[k]?.nonce===ticket)){
    if(k===CLIENTS_KEY&&!canRefreshMetierUI()&&!sameValue(k,value,remote.value_json)){needsRefresh=true;pendingClientCloudPull=true;return false}
